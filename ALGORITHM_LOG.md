@@ -7,6 +7,14 @@ Rules for changes:
 3. A change must also be better on rounds that were not used to choose it.
 4. With every change, bump `MODEL_VERSION` in `elf/model.py` and add an entry here.
 
+## Injury reports are kept for every round (30 Dec 2026)
+
+- The last report before each game is saved with the original label. Fixed before first use: a
+  report downloaded between two games of the same evening replaced the one for the game already
+  started, which would have made the report look more accurate than it is.
+- To do after a few rounds: measure how often Doubtful, Uncertain, Game-time, Expected, Ready and
+  removed players really play, and replace the assumed 50%.
+
 ## v1.6 (30 Dec 2026)
 
 - A stand-in whose minutes came while a regular at the same position was out goes 30% of the way

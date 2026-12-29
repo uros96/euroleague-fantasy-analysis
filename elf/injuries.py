@@ -84,16 +84,34 @@ def _find(entry: Entry, index: dict[tuple[str, ...], list[str]], data: Data) -> 
     return close[0] if len(close) == 1 else None
 
 
-def _keep(con: sqlite3.Connection, data: Data, rows: list[tuple[str, ...]]) -> None:
-    """Keep the last report before every turn, to measure later how reliable it is."""
-    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    game = next((g for g in data.games if not g.played and g.utc > now), None)
+def _keep(
+    con: sqlite3.Connection, data: Data, rows: list[tuple[str, ...]], when: str | None = None
+) -> None:
+    """Keep the last report before every game, to measure later how reliable it is.
+
+    A report covers all clubs, so in the first turn it also shows what was known at the trade
+    deadline about those who play later. Clubs whose game has started keep the earlier version.
+
+    Parameters
+    ----------
+    when : str, optional
+        When the report was downloaded, if not now.
+    """
+    now = when or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    game = next((g for g in data.games if g.utc > now and (when or not g.played)), None)
     if game is None:
         return
-    key = (game.round, turns(data.round_games(game.round))[game.local_date])
-    con.execute("DELETE FROM injury_history WHERE round=? AND turn=?", key)
-    con.executemany("INSERT INTO injury_history VALUES (?,?,?,?,?,?,?,?)",
-                    [(*key, *row, now) for row in rows])
+    games = data.round_games(game.round)
+    key = (game.round, turns(games)[game.local_date])
+    started = {
+        t for g in games if g.local_date == game.local_date and g.utc <= now
+        for t in (g.home, g.road)
+    }
+    kept = con.execute("SELECT DISTINCT club FROM injury_history WHERE round=? AND turn=?", key)
+    for club in {r["club"] for r in kept} - started:
+        con.execute("DELETE FROM injury_history WHERE round=? AND turn=? AND club=?", (*key, club))
+    con.executemany("INSERT OR IGNORE INTO injury_history VALUES (?,?,?,?,?,?,?,?)",
+                    [(*key, *row, now) for row in rows if row[1] not in started])
 
 
 def _cleared(
@@ -143,6 +161,12 @@ def store(con: sqlite3.Connection, entries: list[Entry]) -> list[str]:
             status = "back"
         rows[player] = (player, e.club, status, e.status, e.note[:500])
     old = con.execute("SELECT * FROM injuries").fetchall()
+    synced = get_meta(con, "injuries_sync")
+    if old and synced and not con.execute("SELECT 1 FROM injury_history LIMIT 1").fetchone():
+        # Older versions did not keep reports; save the one that is about to be replaced.
+        stamp = datetime.fromisoformat(synced).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with con:
+            _keep(con, data, [tuple(r) for r in old], stamp)
     names = [u.rsplit(" (", 1)[0] for u in unmatched]
     cleared = _cleared(old, set(rows), names, view)
     with con:

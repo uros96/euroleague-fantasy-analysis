@@ -660,7 +660,8 @@ def defenses(request: Request, con: Con) -> Response:
 @app.get("/players")
 def players(request: Request, con: Con, team: str = "") -> Response:
     """Statuses, positions and prices."""
-    data = load(con)
+    data, rnd, projections = service.current(con)
+    chance = {p.player: p.play for p in projections}
     view = View(data)
     teams = sorted(view.rosters, key=lambda t: data.teams[t])
     team = team if team in teams else ""
@@ -670,7 +671,7 @@ def players(request: Request, con: Con, team: str = "") -> Response:
                if view.player_lines[r["player"]][-1].utc <= r["removed"]}
     rows = [
         {
-            "cleared": cleared.get(p), "now": data.statuses.get(p, ""),
+            "cleared": cleared.get(p), "now": data.statuses.get(p, ""), "play": chance.get(p),
             "code": p, "name": data.names[p], "team": t, "pos": data.pos[p],
             "price": data.price(p), "status": manual[p]["status"] if p in manual else "",
             "note": manual[p]["note"] if p in manual else "", "report": reported.get(p),
@@ -683,7 +684,8 @@ def players(request: Request, con: Con, team: str = "") -> Response:
     if not team:
         rows = [r for r in rows if r["status"] or r["report"] or r["cleared"]
                 or (1 <= r["missed"] <= 6 and r["minutes"] >= 12)]
-    return _page(request, "players.html", con, rows=rows, teams=teams, names=data.teams, team=team,
+    return _page(request, "players.html", con, rnd=rnd, rows=rows, teams=teams,
+                 names=data.teams, team=team,
                  priced=len(data.prices), total=len(data.names), source=injuries.URL,
                  injuries_sync=get_meta(con, "injuries_sync"), stale=injuries.stale(con),
                  unmatched=get_meta(con, "injuries_unmatched"))

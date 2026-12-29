@@ -127,3 +127,6 @@ button.tile[aria-pressed=true]{border-color:var(--bad);background:var(--soft)}
 .sub>div{padding:0 16px}.tile{width:calc(50% - 4px)}.versus{grid-template-columns:1fr}
 input,select,button{min-height:42px}.chip button,.tile .x{min-height:36px}}
 @media(prefers-reduced-motion:no-preference){.tile.new{animation:in .25s ease-out}@keyframes in{from{transform:scale(.92)}}}
+.edit summary{cursor:pointer;text-decoration:underline}
+.edit form{display:grid;gap:8px;padding:10px 0;min-width:190px}
+.edit label{display:grid;gap:3px;font-size:14px}

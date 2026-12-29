@@ -893,3 +893,34 @@ def test_changed_page_is_not_read_as_recoveries(con):
     injuries.store(con, [injuries.Entry("AAA", f"{x} AAA", "Out", "knee") for x in names])
     injuries.store(con, [injuries.Entry("AAA", "G1 AAA", "Out", "knee")])
     assert con.execute("SELECT COUNT(*) FROM cleared").fetchone()[0] == 0
+
+
+def test_started_games_keep_their_injury_report(con):
+    with con:  # the same evening: AAA plays first, CCC later
+        con.execute("UPDATE games SET utc='2099-01-10T17:00:00Z' WHERE round=10 AND home='AAA'")
+        con.execute("UPDATE games SET utc='2099-01-10T19:00:00Z' WHERE round=10 AND home!='AAA'")
+    data = load(con)
+    first, second = data.round_games(10)
+    a, b = first.home, second.home
+
+    def report(raw, when):
+        with con:
+            injuries._keep(con, data, [(f"{t}G1", t, "doubt", raw, "") for t in (a, b)], when)
+
+    def kept():
+        return {r["club"]: r["raw"] for r in con.execute("SELECT * FROM injury_history")}
+
+    report("Uncertain", "2099-01-10T12:00:00Z")
+    report("Game-time", "2099-01-10T16:40:00Z")
+    assert kept() == {a: "Game-time", b: "Game-time"}
+    report("Ready", "2099-01-10T18:00:00Z")
+    assert kept() == {a: "Game-time", b: "Ready"}
+
+
+def test_report_from_an_older_version_is_saved_once(con):
+    set_meta(con, "injuries_sync", "2099-01-05T10:00:00+00:00")
+    with con:
+        con.execute("INSERT INTO injuries VALUES ('AAAG1','AAA','out','Out','knee')")
+    injuries.store(con, [])
+    rows = con.execute("SELECT round, turn, player, raw FROM injury_history").fetchall()
+    assert [tuple(r) for r in rows] == [(5, 1, "AAAG1", "Out")]
