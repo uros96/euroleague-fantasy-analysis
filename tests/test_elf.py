@@ -242,7 +242,7 @@ def test_injury_report_statuses_moves_and_manual_override(con, monkeypatch):
     assert "AAAC1" not in load(con).statuses
 
 
-def test_last_injury_report_before_every_turn_is_kept(con):
+def test_last_injury_report_before_every_round_is_kept(con):
     row = "SELECT round, turn, player, raw FROM injury_history"
     injuries.store(con, [injuries.Entry("AAA", "G1 AAA", "Out", "knee")])
     injuries.store(con, [injuries.Entry("AAA", "G1 AAA", "Doubtful", "knee")])
@@ -895,32 +895,28 @@ def test_changed_page_is_not_read_as_recoveries(con):
     assert con.execute("SELECT COUNT(*) FROM cleared").fetchone()[0] == 0
 
 
-def test_started_games_keep_their_injury_report(con):
-    with con:  # the same evening: AAA plays first, CCC later
-        con.execute("UPDATE games SET utc='2099-01-10T17:00:00Z' WHERE round=10 AND home='AAA'")
-        con.execute("UPDATE games SET utc='2099-01-10T19:00:00Z' WHERE round=10 AND home!='AAA'")
+def test_injury_report_is_frozen_before_the_round(con):
+    with con:  # AAA plays in the first turn, the other game is a day later
+        con.execute("UPDATE games SET utc='2099-01-11T19:00:00Z', local_date='2099-01-11' "
+                    "WHERE round=10 AND home!='AAA'")
+    add_game(con, 110, 11, "AAA", "BBB", played=False)
+    with con:
+        con.execute("UPDATE games SET utc='2099-01-15T19:00:00Z' WHERE round=11")
     data = load(con)
     first, second = data.round_games(10)
-    a, b = first.home, second.home
 
-    def report(raw, when):
+    def report(raw, now):
         with con:
-            injuries._keep(con, data, [(f"{t}G1", t, "doubt", raw, "") for t in (a, b)], when)
+            injuries._keep(con, data, [(f"{t}G1", t, "doubt", raw, "") for t in
+                                       (first.home, second.home)], now)
 
-    def kept():
-        return {r["club"]: r["raw"] for r in con.execute("SELECT * FROM injury_history")}
+    def kept(rnd):
+        rows = con.execute("SELECT * FROM injury_history WHERE round=?", (rnd,))
+        return {r["club"]: (r["turn"], r["raw"]) for r in rows}
 
     report("Uncertain", "2099-01-10T12:00:00Z")
-    report("Game-time", "2099-01-10T16:40:00Z")
-    assert kept() == {a: "Game-time", b: "Game-time"}
-    report("Ready", "2099-01-10T18:00:00Z")
-    assert kept() == {a: "Game-time", b: "Ready"}
-
-
-def test_report_from_an_older_version_is_saved_once(con):
-    set_meta(con, "injuries_sync", "2099-01-05T10:00:00+00:00")
-    with con:
-        con.execute("INSERT INTO injuries VALUES ('AAAG1','AAA','out','Out','knee')")
-    injuries.store(con, [])
-    rows = con.execute("SELECT round, turn, player, raw FROM injury_history").fetchall()
-    assert [tuple(r) for r in rows] == [(5, 1, "AAAG1", "Out")]
+    report("Game-time", "2099-01-10T18:40:00Z")
+    frozen = {first.home: (1, "Game-time"), second.home: (2, "Game-time")}
+    assert kept(10) == frozen
+    report("Ready", "2099-01-11T12:00:00Z")  # between turns: already for the next round
+    assert kept(10) == frozen and set(kept(11).values()) == {(1, "Ready")}

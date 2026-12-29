@@ -48,8 +48,9 @@ A player who disappears from the injury report counts as returning (doubtful if 
 "Out") until the club's next game, and a transfer it mentioned is remembered. **Players and
 injuries** shows who that is; your own choice of status always takes priority.
 
-The last injury report before every game is kept (table `injury_history`), so that after a few rounds
-we can measure how often players with each status really play.
+The injury report is frozen before the first game of every round (table `injury_history`), with the turn
+in which each club plays. After a few rounds we can measure how often players with each status really
+play in the first, second and third turn.
 
 **Price risers** lists players whose price is likely to go up over the next three rounds, with a separate
 list of cheap ones, an alert (also on **Picks** and Telegram) when a quiet cheap player has a big

@@ -9,11 +9,14 @@ Rules for changes:
 
 ## Injury reports are kept for every round (30 Dec 2026)
 
-- The last report before each game is saved with the original label. Fixed before first use: a
-  report downloaded between two games of the same evening replaced the one for the game already
-  started, which would have made the report look more accurate than it is.
-- To do after a few rounds: measure how often Doubtful, Uncertain, Game-time, Expected, Ready and
-  removed players really play, and replace the assumed 50%.
+- One report per round, frozen before the first game, with the original label and the turn in which
+  the club plays. That is what is known when picking a team.
+- To do after a few rounds: measure how often players with each label really play, by turn and by
+  days of rest, and replace the assumed 50%.
+- First look without reports, at rotation players (14+ minutes) who had missed the last 1-3 games:
+  turn 1, 2 and 3 gave 42%, 32% and 52% this season and 41%, 40% and 47% last season. Days since the
+  club's last game say more: 31% after 2-3 days, 37% after 4-6, 48% after 7 or more this season;
+  32%, 41%, 42% (7-8 days) and 57% (9 or more) last season.
 
 ## v1.6 (30 Dec 2026)
 
