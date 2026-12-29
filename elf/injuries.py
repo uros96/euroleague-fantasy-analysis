@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 
 from .db import get_meta, set_meta
-from .model import Data, View, load
+from .model import Data, View, load, turns
 from .names import name_key
 
 URL = "https://basketnews.com/news-212393-euroleague-injury-report-updated.html"
@@ -81,6 +81,18 @@ def _find(entry: Entry, index: dict[tuple[str, ...], list[str]], data: Data) -> 
     return close[0] if len(close) == 1 else None
 
 
+def _keep(con: sqlite3.Connection, data: Data, rows: list[tuple[str, ...]]) -> None:
+    """Keep the last report before every turn, to measure later how reliable it is."""
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    game = next((g for g in data.games if not g.played and g.utc > now), None)
+    if game is None:
+        return
+    key = (game.round, turns(data.round_games(game.round))[game.local_date])
+    con.execute("DELETE FROM injury_history WHERE round=? AND turn=?", key)
+    con.executemany("INSERT INTO injury_history VALUES (?,?,?,?,?,?,?,?)",
+                    [(*key, *row, now) for row in rows])
+
+
 def store(con: sqlite3.Connection, entries: list[Entry]) -> list[str]:
     """Replace the previous report with a new one. Returns the unmatched names."""
     data = load(con)
@@ -102,6 +114,7 @@ def store(con: sqlite3.Connection, entries: list[Entry]) -> list[str]:
     with con:
         con.execute("DELETE FROM injuries")
         con.executemany("INSERT INTO injuries VALUES (?,?,?,?,?)", rows.values())
+        _keep(con, data, list(rows.values()))
     set_meta(con, "injuries_unmatched", "; ".join(unmatched))
     set_meta(con, "injuries_sync", datetime.now(UTC).isoformat(timespec="seconds"))
     return unmatched

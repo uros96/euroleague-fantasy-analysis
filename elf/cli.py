@@ -25,7 +25,8 @@ def _load_env() -> None:
 
 def _print_backtest(r: dict) -> None:
     print(f"Sample: {r['n']} games, rounds {r['rounds'][0]['round']}–{r['rounds'][-1]['round']}")
-    print(f"MAE   model {r['mae_model']:.3f}   L5 {r['mae_l5']:.3f}   L10 {r['mae_l10']:.3f}")
+    print(f"MAE   model {r['mae_model']:.3f}   L5 {r['mae_l5']:.3f}   L10 {r['mae_l10']:.3f}   "
+          f"season {r['mae_season']:.3f}")
     print(f"RMSE  model {r['rmse_model']:.3f}   L5 {r['rmse_l5']:.3f}   L10 {r['rmse_l10']:.3f}")
     print(f"Model advantage in MAE, 95% interval: {r['gain_low']:+.3f} to {r['gain_high']:+.3f}")
     print(f"Bias {r['bias']:+.2f}, within the floor–ceiling range {r['coverage']:.0%} (target 80%)")

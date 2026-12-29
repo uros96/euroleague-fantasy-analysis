@@ -31,6 +31,7 @@ class Sample:
     fantasy: float
     minutes: float
     picked: bool
+    season: float  # average PIR so far, the simplest forecast
 
     @property
     def hit(self) -> bool:
@@ -52,14 +53,24 @@ def collect(data: Data, rounds: list[int], params: Params | None = None) -> list
     samples = []
     for rnd in rounds:
         projections = project_round(clean, rnd, params=params)
+        start = data.round_games(rnd)[0].utc
         picked = {p.player for p in pick(projections)}
         for p in projections:
             line = actual.get((rnd, p.player, p.team))
             if line and line.minutes > 0 and p.minutes >= 10:
-                samples.append(
-                    Sample(rnd, p, line.pir, line.fantasy, line.minutes, p.player in picked)
-                )
+                before = [x.pir for x in data.player_lines[p.player]
+                          if x.utc < start and x.minutes > 0]
+                samples.append(Sample(rnd, p, line.pir, line.fantasy, line.minutes,
+                                      p.player in picked, _mean(before)))
     return samples
+
+
+def absent_picks(data: Data, rounds: list[int], params: Params | None = None) -> int:
+    """How many picks did not play at all; for the user those are misses too."""
+    clean = without_statuses(data)
+    played = {(x.round, p) for p, ls in data.player_lines.items() for x in ls if x.minutes > 0}
+    return sum((rnd, p.player) not in played
+               for rnd in rounds for p in pick(project_round(clean, rnd, params=params)))
 
 
 def _rmse(errors: list[float]) -> float:
@@ -100,6 +111,8 @@ def summarize(samples: list[Sample]) -> dict:
         "mae_model": _mean([abs(s.proj.pir - s.pir) for s in samples]),
         "mae_l5": _mean([abs(s.proj.l5 - s.pir) for s in samples]),
         "mae_l10": _mean([abs((s.proj.l10 or 0.0) - s.pir) for s in samples]),
+        "mae_season": _mean([abs(s.season - s.pir) for s in samples]),
+        "rmse_season": _rmse([s.season - s.pir for s in samples]),
         "rmse_model": _rmse([s.proj.pir - s.pir for s in samples]),
         "rmse_l5": _rmse([s.proj.l5 - s.pir for s in samples]),
         "rmse_l10": _rmse([(s.proj.l10 or 0.0) - s.pir for s in samples]),
@@ -120,7 +133,11 @@ def summarize(samples: list[Sample]) -> dict:
 def run(data: Data, params: Params | None = None) -> dict:
     """Backtest of all finished rounds from ``FIRST_ROUND``."""
     rounds = [r for r in data.finished_rounds() if r >= FIRST_ROUND]
-    return summarize(collect(data, rounds, params)) | {"hidden": hidden(data, rounds, params)}
+    result = summarize(collect(data, rounds, params))
+    absent = absent_picks(data, rounds, params)
+    total = result["picked"] + absent
+    result["hit_all"] = result["hit_picked"] * result["picked"] / total if total else 0.0
+    return result | {"absent": absent, "hidden": hidden(data, rounds, params)}
 
 
 def hidden(data: Data, rounds: list[int], params: Params | None = None) -> dict:

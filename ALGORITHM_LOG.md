@@ -7,7 +7,32 @@ Rules for changes:
 3. A change must also be better on rounds that were not used to choose it.
 4. With every change, bump `MODEL_VERSION` in `elf/model.py` and add an entry here.
 
-## v1.3 (29 Dec 2026, from round 21)
+## v1.4 (29 Dec 2026, from round 21)
+
+Reviewed on last season too (2025-26, rounds 6-38, 6,204 player games the model had never seen; 129
+of 351 positions there are estimated).
+
+- Removed: the bench penalty from v1.3. It did not repeat last season (+0.19 instead of -0.60).
+  Taking 0.4 points off everybody lowers MAE just as much as v1.3 did, so that gain was not skill.
+  Compare versions by RMSE.
+- Kept: -1.3 after a missed game (-0.9 this season, -1.4 last season).
+- Added: home +0.4, away -0.4 points. The gap was +0.5 this season and +1.0 last season.
+- Defense by position counts half (weight 0.5 instead of 1).
+- Together: mean squared error of fantasy points -0.52 last season (95% -0.70 to -0.32), -0.09 this
+  season (-0.52 to +0.33). Chosen after looking at both, so rounds from 21 on are the real test.
+- Price risers: the old chance ignored rounding to 0.1, sitting out and that a typical game is below
+  the average one. The top 10 showed 68% where 50% rose. Now: shown 32%, actual 33% over all players.
+- Price risers follow 3 rounds and weigh the projection by how often the player appears. Buying the
+  top 5 up to 6 credits: 40% gained 0.3+ and 38% lost value, versus 20% and 53% of all cheap players
+  (60 cases, prices before round 11 are reconstructed).
+- Tried for cheap players without a clear gain: last 3 or 5 games, minutes and shot trends, a recent
+  start, a team-mate out, weak defences ahead, last price move, PIR per minute.
+- The backtest also shows the season average and picks that did not play.
+- The last injury report before every turn is kept (`injury_history`).
+- Open: picks are not better than "most above own average" last season (35% vs 38%); this season
+  41% vs 40%. The rule stays until more rounds are in.
+
+## v1.3 (29 Dec 2026, never used for a round)
 
 - Small penalties in fantasy points: usual bench player (started 20% of games or less) -0.5, missed
   the team's last game -1.3. Found by testing 30 signals against the projection on rounds 8-19.

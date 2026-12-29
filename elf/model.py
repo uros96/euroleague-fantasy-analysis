@@ -10,7 +10,7 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, field, replace
 
 # Bump on every change to the maths or the pick criteria and note the reason in ALGORITHM_LOG.md.
-MODEL_VERSION = "1.3"
+MODEL_VERSION = "1.4"
 POSITIONS = ("Guard", "Forward", "Center")
 MIN_PRICE = 4.0  # the game never goes below this
 DNP_DROP = 0.1  # price lost for a round the player sits out
@@ -28,13 +28,13 @@ class Params:
 
     minutes_half_life: float = 8.0  # about 10 games in practice; shorter is worse in the backtest
     absence_half_life: float = 3.0  # how quickly teammates take over an absent player's minutes
-    bench_penalty: float = 0.5  # fantasy points off a player who usually comes off the bench
+    home_edge: float = 0.4  # fantasy points added at home and taken off away
     missed_penalty: float = 1.3  # after missing the team's last game
     absence_share: float = 0.25  # share of the absent player's minutes that heirs really get
     rate_half_life: float = 12.0
     rate_prior_minutes: float = 100.0
     defense_prior_games: float = 8.0
-    defense_weight: float = 1.0
+    defense_weight: float = 0.5
     pace_weight: float = 1.0
 
 
@@ -454,19 +454,6 @@ class View:
         ss = sum((v - mean) ** 2 for v in values)
         return math.sqrt((ss + 10 * typical**2) / (max(len(values) - 1, 0) + 10))
 
-    def _role_adjustment(self, player: str, ls: list[PlayerLine], missed: int) -> float:
-        """Small penalty for a usual bench player and for coming back after a missed game."""
-        prm = self.params
-        result = -prm.missed_penalty if missed else 0.0
-        starts = [self.data.details[(x.game, player)]["started"] for x in ls
-                  if (x.game, player) in self.data.details]
-        if len(starts) >= 5:
-            share = _mean(starts)
-            # No bonus for regular starters: it lifted borderline players into the picks.
-            if share <= 0.2:
-                result -= prm.bench_penalty
-        return result
-
     def weak_rebounding(self) -> set[str]:
         """The five teams whose opponents collect the most rebounds."""
         if self._weak_boards is None:
@@ -520,7 +507,8 @@ class View:
         rate = self.rate(player)
         win = self.win_probability(team, opp, home)
         missed = self.missed(player, team)
-        bonus = self._role_adjustment(player, ls, missed)
+        bonus = prm.home_edge if home else -prm.home_edge
+        bonus -= prm.missed_penalty if missed else 0.0
         pir = rate * minutes * defense * pace + bonus / (1 + WIN_BONUS * win)
         fantasy = pir * (1 + WIN_BONUS * win)
         sd = self._spread(ls, fantasy)

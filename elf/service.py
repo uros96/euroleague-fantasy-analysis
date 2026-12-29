@@ -6,7 +6,7 @@ import json
 import os
 import sqlite3
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -48,7 +48,9 @@ def now_utc() -> str:
 
 def get_params(con: sqlite3.Connection) -> Params:
     """Saved model parameters, or the defaults."""
-    return Params(**json.loads(get_meta(con, "params", "{}")))
+    known = {f.name for f in fields(Params)}  # older versions may have saved others
+    saved = json.loads(get_meta(con, "params", "{}"))
+    return Params(**{k: v for k, v in saved.items() if k in known})
 
 
 def save_params(con: sqlite3.Connection, params: Params) -> None:

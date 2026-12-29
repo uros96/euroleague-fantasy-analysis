@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from elf import auth, captain, coach, injuries, lineup, risers, service, squad, trends, web
-from elf.db import DEFAULT_PATH, SCHEMA, connect
+from elf.db import DEFAULT_PATH, SCHEMA, connect, set_meta
 from elf.model import (
     MODEL_VERSION,
     Params,
@@ -222,6 +222,18 @@ def test_injury_report_statuses_moves_and_manual_override(con, monkeypatch):
     with con:
         con.execute("INSERT INTO status VALUES ('AAAC1','ok','','')")
     assert "AAAC1" not in load(con).statuses
+
+
+def test_last_injury_report_before_every_turn_is_kept(con):
+    row = "SELECT round, turn, player, raw FROM injury_history"
+    injuries.store(con, [injuries.Entry("AAA", "G1 AAA", "Out", "knee")])
+    injuries.store(con, [injuries.Entry("AAA", "G1 AAA", "Doubtful", "knee")])
+    assert [tuple(r) for r in con.execute(row)] == [(10, 1, "AAAG1", "Doubtful")]
+    with con:  # the round is over, the next one gets its own copy
+        con.execute("UPDATE games SET played=1")
+    add_game(con, 110, 11, "AAA", "BBB", played=False)
+    injuries.store(con, [injuries.Entry("AAA", "G1 AAA", "Out", "knee")])
+    assert {r["round"] for r in con.execute(row)} == {10, 11}
 
 
 def test_broken_injury_page_keeps_old_report(con):
@@ -552,21 +564,23 @@ def test_trends_show_double_signal_and_coach_records(con):
     assert "What they score" in client.get("/trends?team=BBB").text
 
 
-def test_role_and_missed_game_corrections(con):
-    before = {p.player: p.fantasy for p in project_round(load(con), 10)}
-    with con:
-        for game, player in con.execute("SELECT game, player FROM player_lines").fetchall():
-            con.execute("INSERT INTO details VALUES (?,?,?,5,8,4,1)",
-                        (game, player, int(player.endswith(("G1", "F1", "F2", "C1", "G2")))))
-    after = {p.player: p.fantasy for p in project_round(load(con), 10)}
-    assert after["AAAG1"] == pytest.approx(before["AAAG1"])  # starters get no bonus
-    assert before["AAAG3"] - after["AAAG3"] == pytest.approx(Params().bench_penalty)
+def test_home_edge_and_missed_game_corrections(con):
+    def fantasy(**params):
+        return {p.player: p for p in project_round(load(con), 10, params=Params(**params))}
+
+    plain, edge = fantasy(home_edge=0), fantasy()
+    for p in edge.values():
+        sign = 1 if p.home else -1
+        assert p.fantasy - plain[p.player].fantasy == pytest.approx(sign * Params().home_edge)
     with con:
         con.execute("DELETE FROM player_lines WHERE player='AAAF3' AND game>=90")
-        con.execute("DELETE FROM details")
-    missed = {p.player: p for p in project_round(load(con), 10)}["AAAF3"]
-    plain = {p.player: p for p in project_round(load(con), 10, params=Params(missed_penalty=0))}
-    assert plain["AAAF3"].fantasy - missed.fantasy == pytest.approx(Params().missed_penalty)
+    missed, plain = fantasy()["AAAF3"], fantasy(missed_penalty=0)["AAAF3"]
+    assert plain.fantasy - missed.fantasy == pytest.approx(Params().missed_penalty)
+
+
+def test_saved_params_of_an_older_version_still_load(con):
+    set_meta(con, "params", json.dumps({"bench_penalty": 0.5, "defense_weight": 0.7}))
+    assert service.get_params(con) == Params(defense_weight=0.7)
 
 
 def test_price_forecast(con):
@@ -578,6 +592,19 @@ def test_price_forecast(con):
     assert set(rows) == {"AAAG1", "AAAG2"}  # only players with a price
     assert rows["AAAG1"].total > 0 > rows["AAAG2"].total
     assert rows["AAAG1"].chance > 0.5 > rows["AAAG2"].chance
+    assert rows["AAAG1"].target > 0.5 > rows["AAAG2"].target
+
+
+def test_rise_chance_counts_rounding_floor_and_absence():
+    def chance(points, price, plays=1.0, rise=0.1):
+        return risers.rise_chance(points, price, 6, plays, rise)
+
+    # Exactly at the threshold a typical game does not move the price by a whole step.
+    assert chance([5.5], 5.0) < 0.5
+    assert chance([8], 5.0, plays=0.5) == pytest.approx(chance([8], 5.0) / 2)
+    # At the floor a missed round costs nothing, above it the lost 0.1 has to be made up.
+    assert chance([8] * 3, 4.0, 0.7, 0.3) > chance([8.55] * 3, 4.5, 0.7, 0.3)
+    assert chance([8] * 3, 5.0, rise=0.3) < chance([8] * 3, 5.0)
 
 
 def test_price_drops_when_sitting_out_and_stops_at_the_floor(con):

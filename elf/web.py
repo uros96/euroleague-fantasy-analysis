@@ -334,7 +334,8 @@ def price_risers(request: Request, con: Con) -> Response:
     return _page(
         request, "risers.html", con, rnd=rnd, live=rnd != data.next_round(), names=data.names,
         mine=mine, count=max((len(x.points) for x in rows), default=0), top=rows[:20],
-        own=[x for x in rows if x.player in mine],
+        own=[x for x in rows if x.player in mine], target=risers.TARGET, cheap_limit=risers.CHEAP,
+        cheap=[x for x in rows if x.price <= risers.CHEAP][:12],
     )
 
 

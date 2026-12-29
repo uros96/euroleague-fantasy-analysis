@@ -35,6 +35,10 @@ CREATE TABLE IF NOT EXISTS injuries (
     player TEXT PRIMARY KEY, club TEXT NOT NULL, status TEXT NOT NULL, raw TEXT NOT NULL,
     note TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS injury_history (
+    round INTEGER, turn INTEGER, player TEXT, club TEXT NOT NULL, status TEXT NOT NULL,
+    raw TEXT NOT NULL, note TEXT NOT NULL, saved TEXT NOT NULL, PRIMARY KEY (round, turn, player)
+);
 CREATE TABLE IF NOT EXISTS predictions (
     round INTEGER, player TEXT, created TEXT NOT NULL, rank INTEGER, data TEXT NOT NULL,
     hidden INTEGER,
