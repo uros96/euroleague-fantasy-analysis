@@ -494,8 +494,10 @@ def trades_page(request: Request, con: Con, trades: int = 4) -> Response:
 
 
 @app.get("/build")
-def ideal_team(request: Request, con: Con, budget: str = "", rounds: int = 1) -> Response:
-    """The best team for a budget, built from zero."""
+def ideal_team(
+    request: Request, con: Con, budget: str = "", rounds: int = 1, unlimited: bool = False
+) -> Response:
+    """The best team built from zero, for a budget or without a limit."""
     data, params = load(con), service.get_params(con)
     rnd, worth, mine = service.trade_round(data), builder.squad_worth(con, data), None
     amount, rounds, team, problem = worth or 100.0, 3 if rounds == 3 else 1, None, ""
@@ -509,7 +511,8 @@ def ideal_team(request: Request, con: Con, budget: str = "", rounds: int = 1) ->
     if not rnd:
         problem = "There is no upcoming round to build a team for."
     if not problem:
-        team, values = builder.ideal(con, data, rnd, amount, rounds, params)
+        team, values = builder.ideal(con, data, rnd, None if unlimited else amount,
+                                     rounds, params)
         if not team:
             problem = ("No full team fits this budget. Raise it, or enter more prices on the "
                        "Prices page.")
@@ -527,11 +530,11 @@ def ideal_team(request: Request, con: Con, budget: str = "", rounds: int = 1) ->
         name = _coach_names(con).get(c.team) or data.teams[c.team]
         chief = {"team": c.team, "name": person(name),
                  "game": f"{c.team} {'vs' if c.home else 'at'} {c.opp}", "turn": c.turn,
-                 "points": c.expected, "price": squad.coach_prices(con)[c.team]}
+                 "points": c.expected, "price": squad.coach_prices(con).get(c.team)}
         if own.coach and Counter(data.pos.get(p) for p in own.players) == Counter(squad.SLOTS):
             mine = values.team(data, frozenset(own.players), own.coach)
     return _page(request, "build.html", con, rnd=rnd, live=rnd != data.next_round(),
-                 budget=amount, rounds=rounds, team=team,
+                 budget=amount, rounds=rounds, team=team, unlimited=unlimited,
                  players=players, coach=chief, problem=problem, worth=worth, mine=mine,
                  owned=set(own.players), my_coach=own.coach)
 

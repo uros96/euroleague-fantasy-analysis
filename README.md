@@ -24,7 +24,7 @@ database for the first time takes about half a minute.
    and what you can afford. Credits left follow every change. Choose the coach there too.
    - **Trades** suggests the best package for the trades you have (1 to 4, or a wildcard), players and
      coach together, and shows what each extra trade adds. "I made these trades" saves the new team.
-   - **Ideal team** builds the best team from zero for any budget.
+   - **Ideal team** builds the best team from zero for any budget, or with no budget limit.
    - **Simulation** plays the round 1500 times with two versions of your team, for example when you
      cannot decide between two pairs of players.
 5. **Captain** gives a plan by turn: who starts, and below how many points to switch to another.

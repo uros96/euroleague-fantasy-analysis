@@ -222,13 +222,21 @@ def build(
 
 
 def ideal(
-    con: sqlite3.Connection, data: Data, rnd: int, budget: float, horizon: int = 1,
+    con: sqlite3.Connection, data: Data, rnd: int, budget: float | None, horizon: int = 1,
     params: Params | None = None,
 ) -> tuple[Built | None, Values]:
-    """Best team for a budget, looking ``horizon`` rounds ahead."""
+    """Best team for a budget, looking ``horizon`` rounds ahead; ``None`` means no limit."""
     values = Values(data, rnd, params, horizon)
-    return build(data, values, {p: data.price(p) for p in data.names}, coach_prices(con),
-                 budget), values
+    price, cprice = {p: data.price(p) for p in data.names}, coach_prices(con)
+    if budget is not None:
+        return build(data, values, price, cprice, budget), values
+    # Everyone is free here, so players without an entered price can be chosen too.
+    free = {t: 0.0 for v in values.coaches[:1] for t in v}
+    team = build(data, values, dict.fromkeys(price, 0.0), free, 0.0)
+    if team:
+        team.cost = round(sum(price[p] or 0.0 for p in team.players)
+                          + cprice.get(team.coach, 0.0), 1)
+    return team, values
 
 
 def squad_worth(con: sqlite3.Connection, data: Data) -> float | None:

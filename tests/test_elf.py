@@ -705,11 +705,19 @@ def test_ideal_team_and_wildcard(con, team):
     assert Counter(data.pos[p] for p in built.players) == Counter(squad.SLOTS)
     assert max(Counter(p[:3] for p in built.players).values()) <= squad.MAX_SAME_CLUB
     assert builder.ideal(con, data, 10, 5.0)[0] is None
+    free, values = builder.ideal(con, data, 10, None)
+    # Without a budget the most valuable players at every position win.
+    for pos, n in squad.SLOTS.items():
+        top = sorted((values.player(p) for p in values.now if data.pos[p] == pos), reverse=True)
+        mine = sorted((values.player(p) for p in free.players if data.pos[p] == pos), reverse=True)
+        assert mine == pytest.approx(top[:n])
+    assert free.value >= built.value - 1e-9
     wild, four = builder.wildcard(con, data, 10), squad.plan(con, data, 10)
     assert wild.bank_after >= 0 and wild.gain >= four.gain - 0.5
     assert set(four.players) - set(team) == {s.into for s in four.swaps if s.pos != "Coach"}
     client = TestClient(web.app, base_url="http://localhost")
     assert "expected points" in client.get("/build?budget=200").text
+    assert "its full price" in client.get("/build?budget=5&unlimited=1").text
     assert "No full team fits" in client.get("/build?budget=5").text
     assert "Enter a budget" in client.get("/build?budget=abc").text
     assert client.get("/trades?trades=11").status_code == 200
