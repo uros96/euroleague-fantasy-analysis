@@ -44,6 +44,9 @@ A note on **Picks**, **Hidden aces** and **Price risers** says when someone's mi
 regular at the same position was out, and whether that regular is back. The page is
 for reading only; once the regular is back, the projection takes off part of those minutes.
 
+**Picks** starts with **Top projections** (the players to rely on, three per position and turn), followed
+by the picks that may beat their own average.
+
 **Picks** also lists players whose minutes changed in the first game under a new coach. The coach of
 every game comes from the official box score.
 

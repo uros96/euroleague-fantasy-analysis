@@ -14,6 +14,7 @@ MODEL_VERSION = "1.6"
 POSITIONS = ("Guard", "Forward", "Center")
 MIN_PRICE = 4.0  # the game never goes below this
 FRESH = 2  # missed games after which an absent teammate is no longer news
+SURE_PLAY = 0.85  # from this chance of appearing a player counts as certain to play
 DNP_DROP = 0.1  # price lost for a round the player sits out
 MAX_MINUTES = 30.0  # upper limit for minutes gained through redistribution
 WIN_BONUS = 0.1
@@ -844,6 +845,22 @@ def upside(p: Projection) -> dict[str, str]:
     if p.fresh:
         found["opening"] = "; ".join(p.fresh)
     return found
+
+
+def top(projections: list[Projection], per_pos: int = 3) -> list[Projection]:
+    """The players to rely on: most expected points per position and turn, signal or not.
+
+    Anyone listed as doubtful or returning, or unlikely to play, is left out.
+    """
+    counts: dict[tuple[int, str], int] = defaultdict(int)
+    result = []
+    for p in sorted(projections, key=lambda p: (p.turn, -p.expected)):
+        if p.status or p.play < SURE_PLAY:
+            continue
+        if counts[p.turn, p.pos] < per_pos:
+            counts[p.turn, p.pos] += 1
+            result.append(p)
+    return result
 
 
 def without_statuses(data: Data) -> Data:

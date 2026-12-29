@@ -36,6 +36,7 @@ from elf.model import (
     load,
     pick,
     project_round,
+    top,
     upside,
     without_statuses,
 )
@@ -1058,3 +1059,20 @@ def test_only_a_fresh_absence_gives_extra_upside(con):
     assert fresh(10, "out") == (True, True)
     assert fresh(6) == (True, False)
     assert fresh(10, "doubt") == (True, False)  # may still play
+
+
+def test_top_projections_need_no_signal_but_a_sure_place(con):
+    projections = project_round(load(con), 10)
+    first = max((p for p in projections if p.pos == "Guard"), key=lambda p: p.expected)
+    first.signals, first.average = [], first.fantasy + 5
+    assert first in top(projections) and first not in pick(projections)
+    keys = Counter((p.turn, p.pos) for p in top(projections))
+    assert max(keys.values()) <= 3
+    first.status = "doubt"
+    assert first not in top(projections)
+    first.status, first.play = "", 0.5
+    assert first not in top(projections)
+    service.snapshot(con, 10, project_round(load(con), 10))
+    service.snapshot_advice(con)
+    assert con.execute("SELECT COUNT(*) FROM calls WHERE kind='top'").fetchone()[0]
+    assert "Top projections" in TestClient(web.app, base_url="http://localhost").get("/").text

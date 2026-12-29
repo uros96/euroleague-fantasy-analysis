@@ -7,6 +7,12 @@ Rules for changes:
 3. A change must also be better on rounds that were not used to choose it.
 4. With every change, bump `MODEL_VERSION` in `elf/model.py` and add an entry here.
 
+## Top projections on Picks (30 Dec 2026)
+
+- Picks asks for a projection above the player's own average, so the highest projections could be
+  missing (round 20: Maledon 20.4 and Bryant 17.4). A separate list now shows the three highest per
+  position and turn with a sure place. Projections are unchanged; the list is graded on Predictions.
+
 ## Extra upside: a mark on Picks, no added points (30 Dec 2026)
 
 - 27 traits compared among recommended players in both seasons. Beating the projection on Picks:

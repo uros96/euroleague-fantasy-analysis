@@ -12,12 +12,20 @@ from dataclasses import dataclass, field
 
 from . import builder, impact, lineup, risers, squad
 from .coach import actual_points, rank_coaches
-from .model import Data, Params, Projection, View, project_round, upside
+from .model import (
+    SURE_PLAY,
+    Data,
+    Params,
+    Projection,
+    View,
+    project_round,
+    top,
+    upside,
+)
 
 MIN_CASES = 20  # fewer graded predictions, or fewer rounds, are too early for a conclusion
 MIN_ROUNDS = 4
 CERTAIN = 2.5  # standard errors before a difference counts as real
-SURE_PLAY = 0.85  # above it the app does not show the chance of playing
 TOP_RISERS = 10
 FAVOURITE = 0.65  # win chance
 
@@ -36,6 +44,7 @@ class Kind:
 KINDS = {
     "points": Kind("Player points", "points", "Projection times the chance of playing.",
                    "players not on Picks"),
+    "top": Kind("Top projections", "points", "The players to rely on, listed first on Picks."),
     "minutes": Kind("Player minutes", "minutes", "Only players who appeared."),
     "boards": Kind("Rebounder, weak rebounding opponent", "points",
                    "Marked Extra upside on Picks."),
@@ -145,6 +154,8 @@ def save(con: sqlite3.Connection, data: Data, rnd: int, now: str, version: str,
         rows.append(("price", x.player, i < TOP_RISERS, content | {"expected": x.changes[0]}))
         if len(x.changes) == 3:
             rows.append(("price3", x.player, i < TOP_RISERS, content | {"expected": x.total}))
+    for p in top(projected):
+        rows.append(("top", p.player, True, {"team": p.team, "expected": p.expected}))
     for s in risers.starts(data, projected):
         rows.append(("streak", s.player, s.likely, {
             "team": s.team, "average": s.average,

@@ -44,6 +44,7 @@ from .db import DEFAULT_PATH, connect, get_meta
 from .model import (
     POSITIONS,
     STATUSES,
+    SURE_PLAY,
     Data,
     Projection,
     View,
@@ -51,6 +52,7 @@ from .model import (
     load,
     pick,
     project_round,
+    top,
     turns,
     upside,
 )
@@ -126,7 +128,6 @@ app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 WILDCARD = 11  # trades without a limit: ten players and the coach
 TRADES = (1, 2, 3, 4, WILDCARD)
 MAX_BUDGET = 300
-SURE = 0.85  # below this chance of playing it is shown next to the player
 # Main sections of the menu; the first page of each opens when the section is clicked.
 NAV = (
     ("Round", (("/", "Picks"), ("/lineup", "Lineup"), ("/captain", "Captain"),
@@ -188,7 +189,7 @@ def person(name: str) -> str:
 
 templates.env.filters.update(local=local_time, person=person)
 templates.env.globals.update(
-    STATUSES=STATUSES, POSITIONS=POSITIONS, NAV=NAV, SURE=SURE,
+    STATUSES=STATUSES, POSITIONS=POSITIONS, NAV=NAV, SURE=SURE_PLAY,
     static_version=int(max(f.stat().st_mtime for f in (HERE / "static").iterdir())),
 )
 
@@ -307,6 +308,7 @@ def index(request: Request, con: Con) -> Response:
     if upcoming and upcoming != rnd:
         ahead = project_round(data, upcoming, params=service.get_params(con))
     return _page(request, "index.html", con, data=data, rnd=rnd, picks=pick(projections),
+                 top=top(projections),
                  projections=sorted(projections, key=lambda p: -p.expected),
                  games=data.round_games(rnd) if rnd else [], stale=injuries.stale(con),
                  breakouts=risers.breakouts(data, service.trade_round(data)),
@@ -484,7 +486,7 @@ def _market(data: Data, rnd: int | None, projections: list[Projection]) -> list[
             "average": sum(played) / len(played) if played else 0.0,
             "status": ", ".join(filter(None, (
                 STATUSES.get(status, "") or ("" if proj else "not playing"),
-                f"{100 * proj.play:.0f}% to play" if proj and proj.play < SURE else "",
+                f"{100 * proj.play:.0f}% to play" if proj and proj.play < SURE_PLAY else "",
             ))),
         })
     return sorted(rows, key=lambda r: (-r["points"], r["name"]))
