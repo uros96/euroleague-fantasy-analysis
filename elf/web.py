@@ -123,6 +123,7 @@ app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 WILDCARD = 11  # trades without a limit: ten players and the coach
 TRADES = (1, 2, 3, 4, WILDCARD)
 MAX_BUDGET = 300
+SURE = 0.85  # below this chance of playing it is shown next to the player
 # Main sections of the menu; the first page of each opens when the section is clicked.
 NAV = (
     ("Round", (("/", "Picks"), ("/lineup", "Lineup"), ("/captain", "Captain"),
@@ -183,7 +184,7 @@ def person(name: str) -> str:
 
 templates.env.filters.update(local=local_time, person=person)
 templates.env.globals.update(
-    STATUSES=STATUSES, POSITIONS=POSITIONS, NAV=NAV,
+    STATUSES=STATUSES, POSITIONS=POSITIONS, NAV=NAV, SURE=SURE,
     static_version=int(max(f.stat().st_mtime for f in (HERE / "static").iterdir())),
 )
 
@@ -298,7 +299,7 @@ def index(request: Request, con: Con) -> Response:
     """Picks for the next round."""
     data, rnd, projections = service.current(con)
     return _page(request, "index.html", con, data=data, rnd=rnd, picks=pick(projections),
-                 projections=sorted(projections, key=lambda p: -p.fantasy),
+                 projections=sorted(projections, key=lambda p: -p.expected),
                  games=data.round_games(rnd) if rnd else [], stale=injuries.stale(con),
                  breakouts=risers.breakouts(data, service.trade_round(data)),
                  clubs=_clubs(data), turns=sorted({p.turn for p in projections}))
@@ -452,9 +453,12 @@ def _market(data: Data, rnd: int | None, projections: list[Projection]) -> list[
         rows.append({
             "code": code, "name": person(data.names[code]), "team": club, "pos": data.pos[code],
             "last": person(data.names[code].partition(", ")[0]), "game": text, "turn": turn,
-            "points": proj.fantasy if proj else 0.0, "price": data.price(code),
+            "points": proj.expected if proj else 0.0, "price": data.price(code),
             "average": sum(played) / len(played) if played else 0.0,
-            "status": STATUSES.get(status, "") or ("" if proj else "not playing"),
+            "status": ", ".join(filter(None, (
+                STATUSES.get(status, "") or ("" if proj else "not playing"),
+                f"{100 * proj.play:.0f}% to play" if proj and proj.play < SURE else "",
+            ))),
         })
     return sorted(rows, key=lambda r: (-r["points"], r["name"]))
 

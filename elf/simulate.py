@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from . import captain, lineup
 from .model import Projection
-from .squad import DOUBT_CHANCE, SLOTS
+from .squad import SLOTS
 
 RUNS = 1500
 
@@ -119,7 +119,7 @@ def compare(
         for p in everyone:
             z, chance = rng.gauss(0, 1), rng.random()
             x = proj.get(p)
-            plays = x and (x.status != "doubt" or chance < DOUBT_CHANCE)
+            plays = x and chance < x.play
             points[p] = x.fantasy + z * captain.spread(x) if x and plays else 0.0
         for version, total, coach in zip(versions, totals, (coach_a, coach_b), strict=True):
             total.append(version.play(points) + coach)

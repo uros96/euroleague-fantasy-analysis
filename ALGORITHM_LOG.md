@@ -7,6 +7,29 @@ Rules for changes:
 3. A change must also be better on rounds that were not used to choose it.
 4. With every change, bump `MODEL_VERSION` in `elf/model.py` and add an entry here.
 
+## v1.5 (29 Dec 2026)
+
+- Every projection now has a chance of playing, and the points shown and used for the team, trades,
+  captain, lineup and simulation are multiplied by it. Before, a player the coach rarely uses was
+  projected as if certain to play.
+- The chance follows the latest games (half-life of 1 game) with a little of the season share. It
+  doubles in odds when a regular at the same position is newly out: players used in 50-70% of games
+  then appeared in 76% (this season) and 72% (last season), versus 59% and 61% otherwise.
+- A doubtful player gets half of the role held before the injury, a returning one the whole role.
+  Marking a player as "playing" sets the chance to 100%.
+- Checked on all projected players, with 0 points for those who did not appear. RMSE 7.607 to 7.534
+  this season and 7.593 to 7.499 last season; the change in squared error is below zero in both
+  (95%: -1.63 to -0.67 and -1.76 to -1.06). Projections were 0.7 points too high on average, now 0.2.
+  The formula was chosen on these same two seasons, so next rounds are the real test.
+- A regular (20+ minutes) who is back in the team counts as certain: they played the next game in
+  92-95% of cases, no less than the others. Players with few minutes get a lower chance, because
+  even after appearing in the last game only about 61% of those under 10 minutes did so again.
+- Hidden aces ordered by potential times this chance: 15+ points in 17.3% instead of 13.7% of cases
+  this season and 13.1% instead of 9.3% last season.
+- No real change: picks (40.9% and 35.0% broke out), the ideal team (149 points instead of 148).
+- Tried and rejected: the same chance in the price forecast. The top 5 cheap players gained 0.14
+  instead of 0.18, so it keeps its own, slower share of games played.
+
 ## Tools built on v1.4 (29 Dec 2026), projections unchanged
 
 - Ideal team: the search was compared with the exact solution for budgets 60 to 120 and was at most

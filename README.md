@@ -18,7 +18,8 @@ database for the first time takes about half a minute.
 ## Before every round
 
 1. On **Players and injuries** check the report and correct what is wrong (your entry takes priority).
-2. On **Picks** see the suggestions by turn. Doubtful players show both variants.
+2. On **Picks** see the suggestions by turn. Doubtful players show both variants. Points already
+   include the chance that the coach uses the player at all, shown in the "Plays" column.
 3. **Hidden aces** lists players averaging up to 15 minutes with a high PIR per minute.
 4. On **Team** put your ten players on the court: search by name, or filter by club, position, turn
    and what you can afford. Credits left follow every change. Choose the coach there too.

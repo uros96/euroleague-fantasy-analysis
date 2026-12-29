@@ -757,3 +757,42 @@ def test_team_page_lists_players_with_filter_data(con, team):
     assert client.get("/static/elf.js").status_code == 200
     assert web.person("MCCOLLUM JR, ERRICK") == "Errick McCollum Jr"
     assert web.person("SHORTS, TJ") == "TJ Shorts"
+
+
+def test_chance_of_playing(con):
+    # In rounds 6-9 the coach leaves out one of the two reserve guards of AAA.
+    with con:
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG3' AND game IN "
+                    "(SELECT code FROM games WHERE round IN (6, 7, 8))")
+    data = load(con)
+    by = {p.player: p for p in project_round(data, 10)}
+    assert by["AAAG1"].play == pytest.approx(1.0)
+    assert by["AAAG1"].expected == pytest.approx(by["AAAG1"].fantasy)
+    rare = by["AAAG3"]
+    assert 0.3 < rare.play < 0.8 and rare.expected == pytest.approx(rare.fantasy * rare.play)
+
+    def play(player, **statuses):
+        changed = replace(data, statuses=statuses)
+        return {p.player: p.play for p in project_round(changed, 10)}[player]
+
+    # Only a missing regular at the same position opens the door.
+    assert play("AAAG3", AAAG1="out") > rare.play + 0.05
+    assert play("AAAG3", AAAC1="out") == pytest.approx(rare.play)
+    assert play("AAAG1", AAAG1="doubt") == pytest.approx(0.5)
+    sure = replace(data, confirmed=frozenset({"AAAG3"}))
+    assert {p.player: p.play for p in project_round(sure, 10)}["AAAG3"] == 1.0
+
+
+def test_injured_regular_keeps_the_role_on_return(con):
+    with con:
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG1' AND game IN "
+                    "(SELECT code FROM games WHERE round IN (6, 7, 8, 9))")
+    data = load(con)
+    back = replace(data, statuses={"AAAG1": "back"})
+    assert {p.player: p.play for p in project_round(back, 10)}["AAAG1"] == pytest.approx(1.0)
+    assert View(data).play_chance("AAAG1", "AAA") < 0.3
+    # Once back in the team, a regular counts as certain again.
+    with con:
+        con.execute("UPDATE player_lines SET secs=1800, pir=15 WHERE player='AAAG1' AND game IN "
+                    "(SELECT code FROM games WHERE round=9)")
+    assert View(load(con)).play_chance("AAAG1", "AAA") == pytest.approx(1.0)

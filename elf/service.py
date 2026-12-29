@@ -583,7 +583,7 @@ def picks_message(rnd: int, picks: list[Projection], aces: list[Projection]) -> 
             price = f", {p.price:.1f} cr" if p.price is not None else ""
             out.append(
                 f"• {p.name} ({p.team}, {p.pos.lower()}{price}) vs {p.opp}: "
-                f"~{p.fantasy:.0f} ({max(p.floor, 0):.0f}–{p.ceiling:.0f}). {p.reasons[0]}"
+                f"~{p.expected:.0f} ({max(p.floor, 0):.0f}–{p.ceiling:.0f}). {p.reasons[0]}"
             )
     if aces:
         out.append("\nHidden aces")
