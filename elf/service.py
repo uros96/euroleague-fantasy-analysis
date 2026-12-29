@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 
-from . import captain, lineup, squad
+from . import captain, lineup, risers, squad
 from .backtest import HIT_MARGIN
 from .coach import actual_points, rank_coaches
 from .db import get_meta, set_meta
@@ -808,6 +808,17 @@ def report_message(r: dict) -> str:
     return "\n".join(out)
 
 
+def breakout_message(data: Data, found: list[risers.Breakout]) -> str:
+    """Message text about cheap players who have just had a big game."""
+    out = ["Big game from a cheap player, look before the next trade window"]
+    for x in found:
+        kind = "first big game" if x.first else "had one before"
+        shooter = ", shoots a lot" if x.shots >= risers.SHOOTER else ""
+        out.append(f"• {data.names[x.player]} ({x.team}, {x.price:.1f} cr): {x.points:.0f} points "
+                   f"in {x.minutes:.0f} min, average before {x.average:.1f}; {kind}{shooter}")
+    return "\n".join(out)
+
+
 def telegram(text: str) -> bool:
     """Send a message if ELF_TELEGRAM_TOKEN and ELF_TELEGRAM_CHAT are set."""
     token, chat = os.environ.get("ELF_TELEGRAM_TOKEN"), os.environ.get("ELF_TELEGRAM_CHAT")
@@ -849,6 +860,12 @@ def notify(con: sqlite3.Connection) -> list[str]:
         if mark != get_meta(con, "sent_lineup") and telegram(lineup_message(con, data)):
             set_meta(con, "sent_lineup", mark)
             sent.append("lineup")
+    known = set(json.loads(get_meta(con, "sent_breakouts", "[]")))
+    fresh = [x for x in risers.breakouts(data) if f"{x.round}:{x.player}" not in known]
+    if fresh and telegram(breakout_message(data, fresh)):
+        known |= {f"{x.round}:{x.player}" for x in fresh}
+        set_meta(con, "sent_breakouts", json.dumps(sorted(known)))
+        sent.append("breakouts")
     last = max(data.finished_rounds(), default=0)
     has_saved = con.execute("SELECT 1 FROM predictions WHERE round=?", (last,)).fetchone()
     if has_saved and get_meta(con, "sent_report") != str(last):

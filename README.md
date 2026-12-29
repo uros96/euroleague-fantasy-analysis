@@ -34,7 +34,8 @@ against it, with double signals for the next round. It is for reading only and d
 projections.
 
 **Price risers** lists players whose price is likely to go up over the next three rounds, with a separate
-list of cheap ones, and shows which of your own are likely to lose value.
+list of cheap ones, an alert (also on **Picks** and Telegram) when a quiet cheap player has a big
+game, and shows which of your own are likely to lose value.
 
 ## Tracking and changing the algorithm
 

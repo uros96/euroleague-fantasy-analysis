@@ -8,13 +8,16 @@ import math
 from dataclasses import dataclass
 
 from .captain import spread
-from .model import DNP_DROP, MIN_PRICE, Data, Params, View, project_round
+from .model import DNP_DROP, MIN_PRICE, Data, Params, PlayerLine, View, project_round
 
 ROUNDS = 3  # how far ahead the price is followed
 MIN_MINUTES = 10.0
 CHEAP = 6.0  # up to this price a player counts as cheap
 TARGET = 0.3  # a rise worth buying for
 SKEW = 0.65  # a typical game is this far below the average one, which a few big games pull up
+BIG_MINUTES, BIG_POINTS = 20.0, 12.0  # a big game for a player who averages below QUIET
+QUIET = 8.0
+SHOOTER = 9.0  # shots per 30 minutes from which a player "shoots a lot"
 
 
 def change(points: float, price: float) -> float:
@@ -34,6 +37,7 @@ class Riser:
     plays: float  # chance of appearing, from the team's recent games
     chance: float  # probability of any rise in the first round
     target: float  # probability of rising by at least TARGET over all rounds
+    shots: float  # shots per 30 minutes
 
     @property
     def total(self) -> float:
@@ -88,5 +92,55 @@ def forecast(data: Data, rnd: int, params: Params | None = None) -> list[Riser]:
             player, p.team, price, points, changes, plays,
             rise_chance(points[:1], price, spread(p), plays, 0.1),
             rise_chance(points, price, spread(p), plays, TARGET),
+            shots_per_30(data, player, view.player_lines[player]),
         ))
     return sorted(result, key=lambda x: -x.total)
+
+
+def shots_per_30(data: Data, player: str, lines: list[PlayerLine]) -> float:
+    """Shots per 30 minutes; 20 extra minutes keep a tiny sample from looking extreme."""
+    known = [(x.minutes, data.details[(x.game, player)]["fga"]) for x in lines
+             if (x.game, player) in data.details]
+    return 30 * sum(s for _, s in known) / (sum(m for m, _ in known) + 20)
+
+
+@dataclass
+class Breakout:
+    """A cheap, quiet player who has just had a big game."""
+
+    player: str
+    team: str
+    round: int
+    minutes: float
+    points: float
+    average: float  # before that game
+    price: float  # after that game's round
+    shots: float
+    first: bool  # never had such a game before
+
+
+def breakouts(data: Data) -> list[Breakout]:
+    """Cheap players whose latest game was big, before the price has caught up.
+
+    Only the team's latest game counts, so an alert disappears after the next one.
+    """
+    finished, result = set(data.finished_rounds()), []
+    for player, every in data.player_lines.items():
+        lines = [x for x in every if x.minutes > 0]
+        price = data.price(player)
+        if len(lines) < 4 or price is None or data.statuses.get(player) == "out":
+            continue
+        *earlier, last = lines
+        if last.game != data.team_lines[last.team][-1].game:
+            continue
+        average = sum(x.fantasy for x in earlier) / len(earlier)
+        if last.minutes < BIG_MINUTES or last.fantasy < BIG_POINTS or average >= QUIET:
+            continue
+        if last.round not in finished:  # the price moves only when the round ends
+            price = max(MIN_PRICE, round(price + change(last.fantasy, price), 1))
+        if price > CHEAP:
+            continue
+        first = not any(x.minutes >= BIG_MINUTES and x.fantasy >= BIG_POINTS for x in earlier)
+        result.append(Breakout(player, last.team, last.round, last.minutes, last.fantasy, average,
+                               price, shots_per_30(data, player, lines), first))
+    return sorted(result, key=lambda x: (-(x.shots >= SHOOTER), -x.points))

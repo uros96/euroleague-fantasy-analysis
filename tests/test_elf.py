@@ -616,3 +616,26 @@ def test_price_drops_when_sitting_out_and_stops_at_the_floor(con):
         con.execute("DELETE FROM player_lines WHERE player IN ('AAAG1','AAAG2') AND game>=90")
     data = load(con)
     assert data.price("AAAG1") == 9.9 and data.price("AAAG2") == 4.0
+
+
+def test_big_game_of_a_cheap_player_raises_an_alert_once(con, monkeypatch):
+    with con:
+        con.execute("UPDATE player_lines SET pir=3 WHERE player='AAAG3'")
+        con.execute("UPDATE player_lines SET pir=20, secs=1380 WHERE player='AAAG3' AND game>=90")
+    service.set_fantasy(con, load(con), "AAAG3", "Guard", 4.7)
+    found = risers.breakouts(load(con))
+    assert [(x.player, x.round, x.first) for x in found] == [("AAAG3", 9, True)]
+    assert "G3, AAA" in service.breakout_message(load(con), found)
+    client = TestClient(web.app, base_url="http://localhost")
+    for path in ("/", "/risers"):
+        assert "first big game" in client.get(path).text
+    sent = []
+    monkeypatch.setattr(service, "telegram", lambda text: sent.append(text) or True)
+    assert "breakouts" in service.notify(con)
+    assert "breakouts" not in service.notify(con)
+    # An expensive player, one who is out, or a next quiet game: no alert.
+    service.set_fantasy(con, load(con), "AAAG3", "Guard", 9.0)
+    assert not risers.breakouts(load(con))
+    service.set_fantasy(con, load(con), "AAAG3", "Guard", 4.7)
+    add_game(con, 100, 10, "AAA", "CCC")
+    assert not risers.breakouts(load(con))

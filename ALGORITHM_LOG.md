@@ -25,6 +25,11 @@ of 351 positions there are estimated).
 - Price risers follow 3 rounds and weigh the projection by how often the player appears. Buying the
   top 5 up to 6 credits: 40% gained 0.3+ and 38% lost value, versus 20% and 53% of all cheap players
   (60 cases, prices before round 11 are reconstructed).
+- Big game alert (`risers.breakouts`): up to 6 credits, average under 8, then 20+ minutes and 12+
+  points. Bought right after it, 56% gained 0.3+ in 3 rounds this season (18 cases) and 35% last
+  season (85, simulated prices), versus 19% and 20%. The thresholds were chosen on these rounds. It
+  is an alert only, projections and picks do not use it. "Shoots a lot" (9+ shots per 30 minutes) is
+  a label to follow from round 21.
 - Tried for cheap players without a clear gain: last 3 or 5 games, minutes and shot trends, a recent
   start, a team-mate out, weak defences ahead, last price move, PIR per minute.
 - The backtest also shows the season average and picks that did not play.
