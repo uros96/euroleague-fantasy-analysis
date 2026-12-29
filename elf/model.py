@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, field, replace
 MODEL_VERSION = "1.6"
 POSITIONS = ("Guard", "Forward", "Center")
 MIN_PRICE = 4.0  # the game never goes below this
+FRESH = 2  # missed games after which an absent teammate is no longer news
 DNP_DROP = 0.1  # price lost for a round the player sits out
 MAX_MINUTES = 30.0  # upper limit for minutes gained through redistribution
 WIN_BONUS = 0.1
@@ -281,6 +282,7 @@ class Projection:
     l10: float | None = None  # average PIR over the last 10
     season_minutes: float = 0.0
     openings: list[str] = field(default_factory=list)  # who ahead of the player is not playing
+    fresh: list[str] = field(default_factory=list)  # openings at most FRESH games old
     potential: float = 0.0  # points if the player got BOOM_MINUTES minutes
     trend: float | None = None  # L3 minus L10; informational only, not used in the projection
     play: float = 1.0  # chance of appearing at all; ``fantasy`` assumes the player does
@@ -719,6 +721,7 @@ def _project_team(view: View, g: Game, team: str, turn: int) -> list[Projection]
         proj.play = view.play_chance(p, team, data.pos[p] in opened)
         _add_signals(view, proj, source.get(p, {}))
         proj.openings = _openings(view, team, p, absent)
+        proj.fresh = _openings(view, team, p, absent, FRESH)
         result.append(proj)
     # Both variants for doubtful players: the main projection assumes they play, this is the other.
     for q in doubtful:
@@ -734,20 +737,22 @@ def _project_team(view: View, g: Game, team: str, turn: int) -> list[Projection]
     return result
 
 
-def _openings(view: View, team: str, player: str, absent: list[str]) -> list[str]:
-    """Rotation players at the same position who are not playing and so leave room."""
+def _openings(view: View, team: str, player: str, absent: list[str], limit: int = 6) -> list[str]:
+    """Rotation players at the same position who are not playing and so leave room.
+
+    After ``limit`` missed games the rotation has settled, so it is no longer a new opening.
+    """
     data, result = view.data, []
     for q in dict.fromkeys([*absent, *view.rosters[team]]):
         if q == player or data.pos[q] != data.pos[player] or view.base_minutes(q) < 18:
             continue
         missed = view.missed(q, team)
         if q in absent:
-            # After a long absence the rotation has settled, so it is no longer a new opening.
-            if missed <= 6:
+            if missed <= limit:
                 result.append(f"{data.names[q]} {'has left' if q in data.moved else 'is out'}")
-        elif data.statuses.get(q) == "doubt":
+        elif data.statuses.get(q) == "doubt" and limit > FRESH:  # may still play
             result.append(f"{data.names[q]} is doubtful")
-        elif q not in data.statuses and 1 <= missed <= 6:
+        elif q not in data.statuses and 1 <= missed <= limit:
             result.append(f"{data.names[q]} missed {missed}")
     return result
 
@@ -829,6 +834,16 @@ def pick(projections: list[Projection], per_pos: int = 5) -> list[Projection]:
             counts[key] += 1
             result.append(p)
     return result
+
+
+def upside(p: Projection) -> dict[str, str]:
+    """What good picks have had in common, with a reason. Not used in the projection."""
+    found = {}
+    if "rebounder" in p.signals:
+        found["boards"] = "a rebounder against a team that rebounds poorly"
+    if p.fresh:
+        found["opening"] = "; ".join(p.fresh)
+    return found
 
 
 def without_statuses(data: Data) -> Data:

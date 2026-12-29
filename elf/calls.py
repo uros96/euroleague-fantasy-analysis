@@ -12,13 +12,14 @@ from dataclasses import dataclass, field
 
 from . import builder, impact, lineup, risers, squad
 from .coach import actual_points, rank_coaches
-from .model import Data, Params, Projection, View, project_round
+from .model import Data, Params, Projection, View, project_round, upside
 
 MIN_CASES = 20  # fewer graded predictions, or fewer rounds, are too early for a conclusion
 MIN_ROUNDS = 4
 CERTAIN = 2.5  # standard errors before a difference counts as real
 SURE_PLAY = 0.85  # above it the app does not show the chance of playing
 TOP_RISERS = 10
+FAVOURITE = 0.65  # win chance
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,12 @@ KINDS = {
     "points": Kind("Player points", "points", "Projection times the chance of playing.",
                    "players not on Picks"),
     "minutes": Kind("Player minutes", "minutes", "Only players who appeared."),
+    "boards": Kind("Rebounder, weak rebounding opponent", "points",
+                   "Marked Extra upside on Picks."),
+    "opening": Kind("Teammate newly out", "points",
+                    "Out for at most 2 games. Marked Extra upside on Picks."),
+    "favourite": Kind("Clear favourite", "points",
+                      "Win chance 65% or more. Not marked: no advantage this season."),
     "range": Kind("Floor to ceiling", "share", "The range should hold 80% of the results."),
     "regular": Kind("Plays, almost certain", "share", "Chance of playing 85% or more."),
     "uncertain": Kind("Plays, uncertain", "share", "Chance of playing under 85%."),
@@ -67,6 +74,9 @@ KINDS = {
     "mine": Kind("My team", "points", "With captain and coach, no changes between turns.",
                  cases=8),
 }
+
+
+TRAITS = ("boards", "opening", "favourite")  # what good picks may have in common
 
 
 @dataclass
@@ -260,6 +270,10 @@ def _projections(con: sqlite3.Connection, played: _Played) -> list[Result]:
             result.append(Result(kind, rnd, name, expected, actual, shown, versions.get(rnd, "")))
 
         add("points", p.name, p.expected, points, bool(row["rank"]))
+        if row["rank"]:
+            has = {*upside(p), *(["favourite"] if p.win_prob >= FAVOURITE else [])}
+            for trait in TRAITS:
+                add(trait, p.name, p.expected, points, trait in has)
         if "play" in raw:  # not predicted before version 1.5
             kind = ("doubt" if p.status == "doubt" else
                     "regular" if p.play >= SURE_PLAY else "uncertain")
@@ -349,6 +363,8 @@ def summary(results: list[Result], waiting: dict[str, int] | None = None) -> lis
         expected, actual = (sum(getattr(r, k) for r in shown) / n for k in ("expected", "actual"))
         rest = mine if kind in ("ideal", "free") else [
             r.actual for r in group if kind == "coach" or not r.shown]
+        if kind in TRAITS:  # other picks, also compared with their projection
+            rest = [r.actual - r.expected for r in group if not r.shown]
         margin = _margin(shown)
         if n < about.cases or rounds < MIN_ROUNDS or margin is None:
             verdict = "too early"
@@ -356,6 +372,8 @@ def summary(results: list[Result], waiting: dict[str, int] | None = None) -> lis
             verdict = "as expected"
         else:
             verdict = "we expect too much" if actual < expected else "we expect too little"
+            if kind in TRAITS and actual > expected:
+                verdict = "worth more weight"
         totals.append(Total(kind, n, rounds, expected, actual, margin,
                             sum(rest) / len(rest) if rest else None, verdict, wait, shown))
     return totals

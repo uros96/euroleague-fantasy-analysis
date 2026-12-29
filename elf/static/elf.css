@@ -130,3 +130,4 @@ input,select,button{min-height:42px}.chip button,.tile .x{min-height:36px}}
 .edit summary{cursor:pointer;text-decoration:underline}
 .edit form{display:grid;gap:8px;padding:10px 0;min-width:190px}
 .edit label{display:grid;gap:3px;font-size:14px}
+.upside { margin: 8px 0 0; }

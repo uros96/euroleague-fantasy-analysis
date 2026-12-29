@@ -7,6 +7,17 @@ Rules for changes:
 3. A change must also be better on rounds that were not used to choose it.
 4. With every change, bump `MODEL_VERSION` in `elf/model.py` and add an entry here.
 
+## Extra upside: a mark on Picks, no added points (30 Dec 2026)
+
+- 27 traits compared among recommended players in both seasons. Beating the projection on Picks:
+  rebounder against weak rebounding +2.5 and +2.0 (18 and 43 picks), a teammate out for 1-2 games
+  +2.4 and +0.6 (31 and 96; after 3-6 games only +0.8 and -0.1). A clear favourite had no edge on Picks this season (+0.2, others +0.5), so it is
+  followed but not marked.
+- Extra weight learned on one season and tested on the other did not reliably bring more points in
+  the ten best recommendations: win chance +0.04 and -0.49, rebounders +0.26 and 0.00, the four best
+  traits +0.31 and -0.88. Correcting single players does not work either: misses do not repeat.
+- Predictions follows these traits from now on. One gets weight only after it holds on new rounds.
+
 ## Every prediction is recorded and graded (30 Dec 2026)
 
 - New page Predictions and table `calls`, from round 21. Rule: nothing is predicted without being

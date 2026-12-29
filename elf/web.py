@@ -52,6 +52,7 @@ from .model import (
     pick,
     project_round,
     turns,
+    upside,
 )
 from .sync import sync
 
@@ -309,7 +310,7 @@ def index(request: Request, con: Con) -> Response:
                  projections=sorted(projections, key=lambda p: -p.expected),
                  games=data.round_games(rnd) if rnd else [], stale=injuries.stale(con),
                  breakouts=risers.breakouts(data, service.trade_round(data)),
-                 covers=impact.covers(View(data)), roles=roles, upcoming=upcoming,
+                 covers=impact.covers(View(data)), roles=roles, upcoming=upcoming, upside=upside,
                  starts=[x for x in risers.starts(data, ahead) if x.likely] if upcoming else [],
                  by_player={p.player: p for p in ahead},
                  mine=set(squad.get_squad(con).players),
@@ -797,7 +798,7 @@ def predictions_page(request: Request, con: Con, rnd: int = 0) -> Response:
         raise HTTPException(404, "No graded predictions for this round")
     part = [r for r in results if not rnd or r.round == rnd]
     return _page(request, "predictions.html", con, totals=calls.summary(part, waiting),
-                 kinds=calls.KINDS, show=calls.show, rounds=rounds, rnd=rnd,
+                 kinds=calls.KINDS, traits=calls.TRAITS, show=calls.show, rounds=rounds, rnd=rnd,
                  min_rounds=calls.MIN_ROUNDS)
 
 

@@ -36,6 +36,7 @@ from elf.model import (
     load,
     pick,
     project_round,
+    upside,
     without_statuses,
 )
 from elf.sync import store_box, store_schedule
@@ -1019,3 +1020,41 @@ def test_conclusion_needs_enough_rounds_and_a_clear_difference():
     assert total(8, 10.0).verdict == "we expect too much"
     assert total(8, 19.5).verdict == "as expected"
     assert total(8, 30.0).verdict == "we expect too little"
+
+
+def test_traits_of_good_picks_are_marked_and_followed(con):
+    projections = project_round(load(con), 10)
+    chosen = pick(projections)
+    assert chosen
+    lucky = chosen[0]
+    lucky.signals.append("rebounder")
+    assert set(upside(lucky)) >= {"boards"}
+    service.snapshot(con, 10, projections)
+    for i, (a, b) in enumerate(PAIRS[1]):
+        add_game(con, 100 + i, 10, TEAMS[a], TEAMS[b])
+    totals = {t.kind: t for t in calls.summary(*calls.graded(con, load(con)))}
+    assert (totals["boards"].n, totals["boards"].results[0].name) == (1, lucky.name)
+    assert totals["boards"].verdict == "too early"
+    group = [calls.Result("boards", r, "x", 10.0, 14.0 + i % 2, True, "")
+             for r in range(6) for i in range(5)]
+    assert calls.summary(group)[list(calls.KINDS).index("boards")].verdict == "worth more weight"
+    page = TestClient(web.app, base_url="http://localhost").get("/predictions").text
+    assert "What good picks share" in page
+
+
+def test_only_a_fresh_absence_gives_extra_upside(con):
+    def fresh(first, status=None):
+        with con:
+            con.execute("UPDATE player_lines SET secs=1500, pir=12 WHERE player='AAAG2'")
+            con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG2' AND game IN "
+                        "(SELECT code FROM games WHERE round>=?)", (first,))
+            con.execute("DELETE FROM status")
+            if status:
+                con.execute("INSERT INTO status VALUES ('AAAG2',?,'','')", (status,))
+        p = next(p for p in project_round(load(con), 10) if p.player == "AAAG3")
+        return bool(p.openings), "opening" in upside(p)
+
+    assert fresh(9) == (True, True)
+    assert fresh(10, "out") == (True, True)
+    assert fresh(6) == (True, False)
+    assert fresh(10, "doubt") == (True, False)  # may still play

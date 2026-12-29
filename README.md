@@ -80,7 +80,7 @@ confirmation is stored with its round, and the whole history can be downloaded a
 
 ## Server
 
-Instructions for Google Cloud are in [DEPLOY.md](DEPLOY.md). The public address only works with a
+Instructions for Google Cloud are in [DEPLOY.md](DEPLOY.md), together with private access from a phone. The public address only works with a
 password.
 
 ## Injuries
