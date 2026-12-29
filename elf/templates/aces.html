@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block title %}Hidden aces{% endblock %}{% block body %}
+<h1>Hidden aces{% if rnd %}, round {{ rnd }}{% endif %}</h1>
+<p>They average up to 15 minutes but produce a lot per minute. They are ordered by potential, with a label when someone at the same position has left an opening.</p>
+<p class="dim">The risk is high: even a good candidate reaches 15+ points only about once in seven to ten games (see <a href="/model">Model</a>). Potential is an estimate for 21 minutes of play, not the expected score.</p>
+{% if stale %}<p class="msg">The injury report has not been refreshed in the last 12 hours. <a href="/players">Check statuses</a></p>{% endif %}
+<div class="grid">{% for p in aces %}<article class="card"><div class="top"><div><h3>{{ p.name }}</h3>
+<small class="dim">T{{ p.turn }} · {{ p.team }} {{ "vs" if p.home else "at" }} {{ p.opp }} · {{ p.pos }}{% if p.price is not none %} · {{ "%.1f"|format(p.price) }} cr{% endif %}</small></div>
+<div><div class="num">{{ "%.0f"|format(p.potential) }}</div><small class="dim">potential</small></div></div>
+<ul><li>PIR per minute {{ "%.2f"|format(p.rate) }}, {{ "%.0f"|format(p.season_minutes) }} min on average</li>
+{% for x in p.openings %}<li><b>Opening:</b> {{ x }}</li>{% else %}<li>No new opening in the rotation</li>{% endfor %}
+{% if "matchup" in p.signals %}<li>{{ teams[p.opp] }} defends this position poorly: L5 {{ "%.2f"|format(p.d_l5) }}</li>{% endif %}
+{% if p.missed %}<li class="bad">Missed the last game</li>{% endif %}
+{% if p.player in notes %}<li>Report: {{ notes[p.player] }}</li>{% endif %}</ul>
+<small class="dim">Expected now: {{ "%.0f"|format(p.minutes) }} min, {{ "%.0f"|format(p.fantasy) }} points</small></article>
+{% else %}<p>No candidates for this round.</p>{% endfor %}</div>{% endblock %}

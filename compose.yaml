@@ -1,0 +1,25 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    user: "${ELF_UID:-1000}:${ELF_GID:-1000}"
+    environment:
+      ELF_HOST: ${ELF_HOST:?set ELF_HOST in .env}
+      ELF_PASSWORD: ${ELF_PASSWORD:?set ELF_PASSWORD in .env}
+      ELF_TELEGRAM_TOKEN: ${ELF_TELEGRAM_TOKEN:-}
+      ELF_TELEGRAM_CHAT: ${ELF_TELEGRAM_CHAT:-}
+    volumes:
+      - ./data:/data
+    # Port 8000 is deliberately not published: the only way in from outside is Caddy (HTTPS).
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      ELF_HOST: ${ELF_HOST}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [app]
+volumes:
+  caddy_data:

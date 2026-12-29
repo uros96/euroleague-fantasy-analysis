@@ -1,0 +1,22 @@
+{% extends "base.html" %}{% block title %}My team{% endblock %}
+{% macro price(code, value) %}<form method="post" action="/price/player/{{ code }}"><input type="hidden" name="back" value="/team?trades={{ limit }}"><input name="price" style="width:60px" inputmode="decimal" aria-label="Price" placeholder="price" value="{{ value if value is not none }}"> <button>Save</button></form>{% endmacro %}
+{% block body %}<h1>My team{% if rnd %}, trades before round {{ rnd }}{% endif %}</h1>
+{% if live %}<p class="msg">Round {{ rnd - 1 }} is still in progress. Suggestions for round {{ rnd }} are provisional until it finishes.</p>{% endif %}
+{% if plan and plan.advice %}
+<div class="bar"><form><label>Trades allowed <select name="trades" onchange="this.form.submit()">{% for n in [1,2,3,4,11] %}<option value="{{ n }}" {{ "selected" if n == limit }}>{{ "unlimited" if n == 11 else n }}</option>{% endfor %}</select></label></form></div>
+{% if captain %}<p><b>Captain:</b> {{ captain }}. <a href="/captain">Explanation</a></p>{% endif %}
+<h2>Suggested trades</h2>
+{% for x in plan.problems %}<p class="msg">{{ x }}</p>{% endfor %}
+{% if plan.swaps %}<div class="scroll"><table><tr><th>Slot<th>Out<th>In<th class="r">Gain per round<th class="r">Price difference</tr>{% for s in plan.swaps %}<tr><td>{{ s.pos }}{% if s.pos == "Coach" %}<td>{{ coach_names.get(s.out) or teams[s.out] }}<td><b>{{ coach_names.get(s.into) or teams[s.into] }}</b>{% else %}<td>{{ data.names[s.out] }}<td><b>{{ data.names[s.into] }}</b>{% endif %}<td class="r {{ 'good' if s.gain > 0 }}">{{ "%+.1f"|format(s.gain) }}<td class="r">{{ "%+.1f"|format(s.cost) }}</tr>{% endfor %}</table></div>
+<p>The whole package brings about <b>{{ "%.1f"|format(plan.gain) }}</b> points per round and leaves {{ "%.1f"|format(plan.bank_after) }} cr.</p>
+<p class="dim">The gain is an average over the next three rounds, with the first weighing the most. Only players and coaches with an entered price are considered. A trade with a negative gain is there to free up credits for a stronger one.</p>
+{% elif not plan.problems %}<p>No trade among players with an entered price brings at least 1 point per round. Keep the team.</p>{% endif %}
+<h2>Player by player</h2><div class="scroll"><table><tr><th>Verdict<th>Player<th>Game<th class="r">Projection<th>Why<th>Better options at the position<th>Price</tr>
+{% for a in plan.advice %}<tr><td class="{{ {"replace":"bad","keep":"good"}.get(a.verdict,"") }}"><b>{{ a.verdict }}</b><td>{{ data.names[a.player] }} <small class="dim">{{ data.pos[a.player] }}</small><td>{% if a.proj %}{{ a.proj.team }}–{{ a.proj.opp }} T{{ a.proj.turn }}{% else %}–{% endif %}<td class="r">{{ "%.1f"|format(a.proj.fantasy) if a.proj else "0" }}<td class="wrap" style="min-width:190px"><small>{{ a.reasons|join("; ") }}</small><td>{% for p, v, c in a.options %}<div><small>{{ data.names[p] }} {{ "%.0f"|format(v) }} pts</small> {{ price(p, c) if c is none else "%.1f cr"|format(c) }}</div>{% endfor %}<td>{{ price(a.player, a.price) }}</tr>{% endfor %}</table></div>
+<p class="dim">Options without a price may not fit the budget: enter the price from the app to include them.</p>
+{% else %}<p>Select your team below and save it. After every round you will see here who to replace.</p>{% endif %}
+<h2>Lineup</h2><form method="post" action="/team"><div class="grid">{% for pos, n in slots.items() %}<div class="card"><h3>{{ pos }}</h3>{% for i in range(n) %}{% set current = chosen[pos][i] if i < chosen[pos]|length else "" %}<p style="margin:8px 0"><select name="player" aria-label="{{ pos }} {{ i + 1 }}" style="width:100%"><option value="">–</option>{% for code, label in choices[pos] %}<option value="{{ code }}" {{ "selected" if code == current }}>{{ label }}</option>{% endfor %}</select></p>{% endfor %}</div>{% endfor %}
+<div class="card"><h3>Coach and budget</h3><p style="margin:8px 0"><select name="coach" aria-label="Coach" style="width:100%"><option value="">–</option>{% for t, n in teams|dictsort(by="value") %}<option value="{{ t }}" {{ "selected" if t == squad.coach }}>{{ coach_names.get(t, "") }} ({{ n }})</option>{% endfor %}</select></p>
+<p><label>Credits remaining <input name="bank" style="width:70px" inputmode="decimal" value="{{ squad.bank }}"></label></p><p><a href="/coaches">Coach prices</a></p></div></div>
+<p><button>Save team</button></p></form>
+<p class="dim">If a player has a different position in the fantasy game, change it first on the page <a href="/players">Players &amp; injuries</a>.</p>{% endblock %}

@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block title %}Prices{% endblock %}{% block body %}
+<h1>Prices after round {{ rnd }}</h1>
+<p>Go club by club and correct only what differs from the app. “Confirm” saves all shown prices as correct for round {{ rnd }} and opens the next club.</p>
+<p><b>{{ done|length }} of {{ clubs|length }} clubs checked.</b> <a href="/prices.csv">Download price history (CSV)</a></p>
+<p class="bar">{% for t in clubs %}<a href="/prices?team={{ t }}" {{ 'aria-current=page style=font-weight:700;color:inherit' if t == team }}>{{ t }}{{ " ✓" if t in done }}</a>{% endfor %}</p>
+<form method="post" action="/prices" id="prices"><input type="hidden" name="team" value="{{ team }}">
+<h2>{{ names[team] }}</h2><div class="scroll"><table><tr><th>Player<th>Position<th>Price<th class="r">Points in round {{ rnd }}</tr>
+<tr><td><b>{{ coach or "Coach" }}</b><td>Coach<td><input name="coach_price" inputmode="decimal" style="width:80px" aria-label="Coach price" value="{{ coach_price if coach_price is not none }}"><td></tr>
+{% for r in rows %}<tr><td>{{ r.name }}<input type="hidden" name="code" value="{{ r.code }}"><td><select name="pos" tabindex="-1" aria-label="Position, {{ r.name }}">{% for p in POSITIONS %}<option value="{{ p }}" {{ "selected" if p == r.pos }}>{{ p }}</option>{% endfor %}</select><td><input name="price" inputmode="decimal" style="width:80px" aria-label="Price, {{ r.name }}" value="{{ r.price if r.price is not none }}"><td class="r">{{ "%.1f"|format(r.points) if r.points is not none else "–" }}</tr>{% endfor %}</table></div>
+<p><button>Confirm {{ team }}</button></p></form>
+<p class="dim">Enter moves to the next field. An empty field means the price is unknown.</p>
+<script>
+const f=[...document.querySelectorAll('#prices input[inputmode]')];
+f.forEach((x,i)=>{x.addEventListener('focus',()=>x.select());x.addEventListener('keydown',e=>{if(e.key==='Enter'&&f[i+1]){e.preventDefault();f[i+1].focus()}})});
+</script>{% endblock %}

@@ -1,0 +1,100 @@
+# EuroLeague Fantasy
+
+A local service that suggests players before every round and explains why. The data lives in a SQLite
+database (`data/elf.db`), and only new games are downloaded from the EuroLeague API. The maths is
+described in [SPEC.md](SPEC.md).
+
+## Running
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e '.[dev]'
+.venv/bin/elf serve          # http://127.0.0.1:8000
+```
+
+While running, the service refreshes itself every 3 hours, 20 minutes before games and after they end. Filling the
+database for the first time takes about half a minute.
+
+## Before every round
+
+1. On **Players & injuries** check the report and correct what is wrong (your entry takes priority).
+2. On **Picks** see the suggestions by turn. Doubtful players show both variants.
+3. **Hidden aces** lists players averaging up to 15 minutes with a high PIR per minute.
+4. On **My team** enter your lineup, coach, remaining credits and prices. You get a verdict on every
+   player and the best package of trades (players and coach together). Compare coaches on **Coaches**.
+5. **Captain** gives a plan by turn: who starts, and below how many points to switch to another.
+6. Between turns open **Lineup**: who to bring on, who goes to the bench and whether to change the
+   captain. If your real lineup differs from the advice, enter it there.
+7. After the round open **Round report**.
+
+Picks are saved on every refresh and status change, and frozen once the game starts.
+
+## Tracking and changing the algorithm
+
+When a round finishes, the next refresh permanently writes a report to the database: every pick with
+a verdict (good, solid, bad), hidden aces, missed breakouts and the algorithm version. For a round to
+be graded, the service or `elf run` must run at least once **before** the round and once **after** it.
+
+Changes to the algorithm and the reasons are in [ALGORITHM_LOG.md](ALGORITHM_LOG.md).
+
+## Your own price history
+
+The **Prices** page goes club by club: correct only what differs from the app and confirm. Every
+confirmation is stored with its round, and the whole history can be downloaded as a CSV.
+
+## Server
+
+Instructions for Google Cloud are in [DEPLOY.md](DEPLOY.md). The public address only works with a
+password.
+
+## Injuries
+
+Statuses are read from the BasketNews report on every refresh, at most once every half hour. It also
+shows who has changed clubs. If the page changes or is unavailable, the previous report stays.
+
+## Fantasy prices and positions
+
+Download `fantasy.csv` from the Players page, fill it in and import it (`player,team,position,price`).
+After every round the price is estimated with the formula `(points − 1.1 × price) / 25`; correct it
+when it drifts from the app.
+
+The initial positions and prices (players and coaches) were imported once from the public dataset
+[straledev/euroleague-fantasy-data](https://github.com/straledev/euroleague-fantasy-data), a copy of
+which is in `data/external/straledev`:
+
+```bash
+.venv/bin/elf import-dataset data/external/straledev/2026-27
+```
+
+Importing again also overwrites manually entered prices. There is no automatic refresh: the dataset
+depends on someone else's account in the game, and the game's terms (section 7) restrict the use of
+their databases. Statistics still come only from the EuroLeague API, because the dataset does not
+contain later corrections.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `elf sync` | fetches new games and saves the picks |
+| `elf picks` | picks in the terminal |
+| `elf report [round]` | short round report |
+| `elf review` | all saved rounds, verdicts and notes, for discussing changes |
+| `elf backtest` | comparison with the average PIR of the last 5 and 10 |
+| `elf tune [--apply]` | looks for better parameters; saves them only if better on newer rounds |
+| `elf import file.csv` | imports prices and positions |
+| `elf factor ASV Center` | defense factors L3 / L5 / season |
+| `elf run` | for cron: sync, picks, and Telegram when something changes |
+
+## Telegram and cron
+
+Put `ELF_TELEGRAM_TOKEN=...` and `ELF_TELEGRAM_CHAT=...` in `.env`, then add to `crontab -e`:
+
+```cron
+0 */3 * * * cd /path/to/project && .venv/bin/elf run >> data/cron.log 2>&1
+```
+
+## Checks
+
+```bash
+.venv/bin/pytest && .venv/bin/ruff check elf tests
+```

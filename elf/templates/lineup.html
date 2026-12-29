@@ -1,0 +1,24 @@
+{% extends "base.html" %}{% block title %}Lineup{% endblock %}
+{% macro who(p) %}{% set e = s.entries[p] %}<b>{{ names[p] }}</b> <small class="dim">{{ e.pos }}, T{{ e.turn }}, {% if e.points is not none %}scored {{ "%.1f"|format(e.points) }}{% else %}~{{ "%.0f"|format(e.mean) }} expected{% endif %}</small>{% endmacro %}
+{% macro role(l, p) %}{{ "start" if p in l.field else "sixth" if p == l.sixth else "bench" }}{% endmacro %}
+{% block body %}<h1>Lineup{% if s %}, round {{ s.round }}{% endif %}</h1>
+{% if not s %}<p class="msg">Enter a full squad on the <a href="/team">My team</a> page to get lineup advice.</p>{% else %}
+<p>Between turns you can bring on or give the captaincy only to a player who has not played yet. A player moved to the bench keeps half of the points, so a change pays off when the starter scored less than the replacement is expected to.</p>
+{% if s.source == "auto" %}<p class="dim">This assumes you followed the previous advice. If you did not, enter your real lineup below.</p>{% elif s.source == "guess" %}<p class="msg">Your lineup for this round was not saved before it started. Enter the real one below, otherwise the advice may be wrong.</p>{% endif %}
+{% if s.live %}<h2>T{{ s.live }} is in progress</h2><p>{% if s.turn %}The final advice appears once all T{{ s.live }} results are in. Until then, use the limits below.{% else %}This is the last turn, so nothing can be changed any more.{% endif %}</p>
+{% elif s.change %}{% set c = s.change %}
+{% if s.current %}<h2>What to change before T{{ s.turn }}</h2>
+{% if c.on or c.off %}<div class="grid"><article class="card"><h3 class="good">Bring on</h3><ul>{% for p in c.on %}<li>{{ who(p) }}</li>{% endfor %}</ul></article><article class="card"><h3 class="bad">To the bench</h3><ul>{% for p in c.off %}<li>{{ who(p) }}</li>{% endfor %}</ul></article></div>{% else %}<p><b class="good">No substitutions needed.</b></p>{% endif %}
+<p><b>Captain:</b> {% if c.lineup.captain != s.current.captain %}<b class="bad">switch</b> from {{ who(s.current.captain) }} to {{ who(c.lineup.captain) }}.{% else %}<b class="good">keep</b> {{ who(c.lineup.captain) }}.{% endif %}{% if c.captain_limit is not none %} The limit for keeping the captain is {{ "%.0f"|format(c.captain_limit) }} points.{% endif %}</p>
+{% if c.gain >= 0.05 %}<p>Together these changes are worth about <b>{{ "%.1f"|format(c.gain) }}</b> points.</p>{% endif %}
+{% if c.on or c.off or c.lineup.captain != s.current.captain or c.lineup.sixth != s.current.sixth %}<form method="post" action="/lineup">{% for p in s.entries %}<input type="hidden" name="player" value="{{ p }}"><input type="hidden" name="role" value="{{ role(c.lineup, p) }}">{% endfor %}<input type="hidden" name="captain" value="{{ c.lineup.captain }}"><button>I made these changes</button></form>{% endif %}
+{% else %}<p>Set up this lineup before the round. It favours players from the first turn, because they can still be replaced.</p>{% endif %}
+{% endif %}
+{% if s.watch and (s.live or s.turn != s.last) %}<h2>After T{{ s.live or s.turn }}</h2><div class="scroll"><table><tr><th>If this player<th class="r">scores below<th>bring on</tr>{% for w in s.watch %}<tr><td>{{ who(w.player) }}<td class="r"><b>{{ "%.0f"|format(w.below) }}</b><td>{{ who(w.into) }}</tr>{% endfor %}</table></div>
+<p class="dim">Each limit assumes the others play as expected. The same replacement can come on only once, so the final advice looks at everyone together.</p>{% endif %}
+<h2>{{ "Lineup before T%d"|format(s.turn) if s.change else "Current lineup" }}</h2>
+<form method="post" action="/lineup"><div class="scroll"><table><tr><th>Player<th>Position<th>Turn<th class="r">Points<th>Role<th>Captain</tr>
+{% for p, e in s.entries.items()|sort(attribute="1.value", reverse=true) %}{% set r = role(shown, p) %}<tr><td>{{ names[p] }}<td>{{ e.pos }}<td>T{{ e.turn }}<td class="r">{% if e.points is not none %}<b>{{ "%.1f"|format(e.points) }}</b>{% else %}~{{ "%.0f"|format(e.mean) }}{% endif %}<td><input type="hidden" name="player" value="{{ p }}"><select name="role" aria-label="Role, {{ names[p] }}">{% for k, v in (("start", "Starting five"), ("sixth", "Sixth man"), ("bench", "Bench")) %}<option value="{{ k }}" {{ "selected" if k == r }}>{{ v }}</option>{% endfor %}</select><td><input type="radio" name="captain" value="{{ p }}" aria-label="Captain, {{ names[p] }}" {{ "checked" if p == shown.captain }}></tr>{% endfor %}</table></div>
+<p><button>Save as my real lineup</button></p></form>
+<p class="dim">Points marked with ~ are projections; the captain's points are shown before doubling.</p>
+{% endif %}{% endblock %}

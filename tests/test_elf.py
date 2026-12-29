@@ -1,0 +1,534 @@
+"""Tests on a made-up league, plus a check against the SPEC when a real database exists."""
+
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from elf import auth, captain, coach, injuries, lineup, service, squad, web
+from elf.db import DEFAULT_PATH, connect
+from elf.model import (
+    MODEL_VERSION,
+    Params,
+    View,
+    hidden_aces,
+    load,
+    pick,
+    project_round,
+    without_statuses,
+)
+from elf.sync import store_box, store_schedule
+
+TEAMS = ["AAA", "BBB", "CCC", "DDD"]
+SQUAD = [("G1", "Guard", 30), ("G2", "Guard", 25), ("G3", "Guard", 15), ("F1", "Forward", 30),
+         ("F2", "Forward", 28), ("F3", "Forward", 22), ("C1", "Center", 28), ("C2", "Center", 22)]
+PAIRS = [[(0, 1), (2, 3)], [(0, 2), (1, 3)], [(0, 3), (1, 2)]]
+
+
+def add_game(con, code, rnd, home, road, *, played=True, absent=(), soft="DDD"):
+    """Add a game; team ``soft`` allows centers 50% more PIR."""
+    box, score = {}, {}
+    for side, team, opp in (("local", home, road), ("road", road, home)):
+        rows = []
+        for tag, pos, minutes in SQUAD:
+            player = team + tag
+            mins = 0 if player in absent else minutes
+            pir = mins * (0.75 if opp == soft and pos == "Center" else 0.5)
+            pts = mins // 2 + (tag == "G1" and side == "local")
+            rows.append({"player": {"person": {"code": player, "name": f"{tag}, {team}"},
+                                    "positionName": pos},
+                         "stats": {"timePlayed": mins * 60, "valuation": pir, "points": pts}})
+        score[side] = sum(r["stats"]["points"] for r in rows)
+        total = {"timePlayed": 2400, "valuation": 0, "points": score[side],
+                 "fieldGoalsAttemptedTotal": 60, "offensiveRebounds": 10, "turnovers": 12,
+                 "freeThrowsAttempted": 20}
+        box[side] = {"players": rows, "total": total}
+    day = f"2099-01-{rnd:02}"
+    store_schedule(con, [{
+        "gameCode": code, "round": rnd, "utcDate": f"{day}T19:00:00Z",
+        "localDate": f"{day}T20:00:00", "played": played,
+        "local": {"club": {"code": home, "name": home}, "score": score["local"] * played},
+        "road": {"club": {"code": road, "name": road}, "score": score["road"] * played},
+    }])
+    if played:
+        store_box(con, code, box)
+    return box
+
+
+@pytest.fixture
+def con(tmp_path, monkeypatch):
+    monkeypatch.setenv("ELF_DB", str(tmp_path / "t.db"))
+    c = connect()
+    for rnd in range(1, 11):
+        for i, (a, b) in enumerate(PAIRS[rnd % 3]):
+            add_game(c, rnd * 10 + i, rnd, TEAMS[a], TEAMS[b], played=rnd < 10)
+    yield c
+    c.close()
+
+
+def test_defense_factor_finds_soft_team(con):
+    view = View(load(con))
+    # The opponents' expectation includes 2 of 8 other games against DDD: 1.5 / 1.125.
+    assert view.defense_factor("DDD", "Center") == pytest.approx(4 / 3)
+    assert view.defense_factor("DDD", "Guard") == pytest.approx(1.0)
+
+
+def test_box_with_wrong_score_is_rejected(con):
+    box = add_game(con, 999, 9, "AAA", "BBB")
+    box["local"]["players"][0]["stats"]["points"] += 1
+    with pytest.raises(ValueError, match="score"):
+        store_box(con, 999, box)
+
+
+def test_past_projection_ignores_later_games(con):
+    before = [p.to_dict() for p in project_round(load(con), 6)]
+    with con:
+        con.execute("UPDATE player_lines SET pir=99 WHERE game>=60")
+    assert [p.to_dict() for p in project_round(load(con), 6)] == before
+
+
+def test_out_player_minutes_respect_cap(con):
+    view = View(load(con), params=Params(absence_share=1.0))
+    minutes, source = view.redistribute("AAA", ["AAAC1"], [])
+    assert "AAAC1" not in minutes
+    assert minutes["AAAC2"] == pytest.approx(30)  # +8, then the limit
+    assert source["AAAC2"]["AAAC1"] == pytest.approx(8)
+    minutes, _ = view.redistribute("AAA", ["AAAG3"], [])
+    assert sum(minutes.values()) == pytest.approx(190)  # 200 − 15 + 5, the rest is above the limit
+
+
+def test_only_part_of_absent_minutes_is_passed_on(con):
+    minutes, _ = View(load(con)).redistribute("AAA", ["AAAG3"], [])
+    assert sum(minutes.values()) == pytest.approx(185 + 15 * Params().absence_share)
+
+
+def test_long_absence_is_not_counted_twice(con):
+    for code in (70, 80, 90):
+        g = con.execute("SELECT * FROM games WHERE code=?", (code,)).fetchone()
+        add_game(con, code, g["round"], g["home"], g["road"], absent=("AAAC1",))
+    view = View(load(con))
+    assert view.missed("AAAC1", "AAA") == 3
+    _, source = view.redistribute("AAA", ["AAAC1"], [])
+    assert source["AAAC2"]["AAAC1"] < 8.01
+    assert view.played_share("AAAC1", "AAA") < 0.5
+
+
+def test_out_and_doubtful_statuses(con):
+    with con:
+        con.execute("INSERT INTO status VALUES ('AAAC1','doubt','','')")
+    by = {p.player: p for p in project_round(load(con), 10)}
+    assert by["AAAC1"].confidence == "low"
+    assert by["AAAC2"].alternatives and by["AAAC2"].minutes == pytest.approx(22)
+    with con:
+        con.execute("UPDATE status SET status='out'")
+    by = {p.player: p for p in project_round(load(con), 10)}
+    assert "AAAC1" not in by and "role" in by["AAAC2"].signals
+    assert "AAAC1" in {p.player for p in project_round(without_statuses(load(con)), 10)}
+
+
+def test_csv_import_and_price_estimate(con):
+    text = "player,team,position,price\nAAA C2,AAA,forward,10\nSomeone Unknown,AAA,guard,5\n"
+    count, problems = service.import_csv(con, text)
+    assert count == 1 and len(problems) == 1
+    data = load(con)
+    assert data.pos["AAAC2"] == "Forward" and data.price("AAAC2") == 10
+    with con:
+        con.execute("UPDATE fantasy SET price_round=8")
+    data = load(con)
+    line = data.player_lines["AAAC2"][-1]
+    assert data.price("AAAC2") == round(10 + (line.fantasy - 11) / 25, 1)
+
+
+def test_snapshot_freezes_started_games_and_feeds_report(con, monkeypatch):
+    projections = project_round(load(con), 10)
+    service.snapshot(con, 10, projections)
+    count = con.execute("SELECT COUNT(*) FROM predictions").fetchone()[0]
+    assert count == len(projections)
+    monkeypatch.setattr(service, "now_utc", lambda: "2099-02-01T00:00:00Z")
+    service.snapshot(con, 10, [])
+    assert con.execute("SELECT COUNT(*) FROM predictions").fetchone()[0] == count
+    for i, (a, b) in enumerate(PAIRS[1]):
+        add_game(con, 100 + i, 10, TEAMS[a], TEAMS[b])
+    r = service.report(con, load(con), 10)
+    assert r["saved"] and r["complete"] and len(r["items"]) == len(pick(projections)) > 0
+
+
+def test_notify_sends_only_on_change(con, monkeypatch):
+    sent = []
+    monkeypatch.setattr(service, "telegram", lambda text: sent.append(text) or True)
+    assert service.notify(con) == ["picks"]
+    assert service.notify(con) == []
+    with con:
+        con.execute("INSERT INTO status VALUES ('AAAC1','out','','')")
+    assert service.notify(con) == ["picks"] and len(sent) == 2
+
+
+def test_web_pages_and_status_form(con):
+    client = TestClient(web.app, base_url="http://localhost")  # without "with": no sync loop
+    for path in ("/", "/aces", "/prices", "/prices.csv", "/captain", "/coaches", "/lineup",
+                 "/team", "/defenses", "/players", "/players?team=AAA", "/report", "/model",
+                 "/fantasy.csv"):
+        assert client.get(path).status_code == 200, path
+    form = {"pos": "Center", "status": "out", "price": "7,5", "team": "AAA"}
+    evil = client.post("/players/AAAC1", data=form, headers={"Origin": "http://evil.test"})
+    assert evil.status_code == 403
+    assert client.post("/players/AAAC1", data=form).status_code == 200
+    data = load(con)
+    assert data.statuses == {"AAAC1": "out"} and data.price("AAAC1") == 7.5
+    assert client.post("/players/AAAC1", data=form | {"status": "x"}).status_code == 400
+
+
+@pytest.mark.skipif(not Path(DEFAULT_PATH).exists(), reason="no real database (elf sync)")
+def test_spec_reference_factors():
+    """SPEC section 8: rounds 1–19, API positions (on a database copy, no fantasy positions)."""
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    with sqlite3.connect(DEFAULT_PATH) as source:
+        source.backup(c)
+    c.execute("DELETE FROM fantasy")
+    data = load(c)
+    cut = min(g.utc for g in data.round_games(20))
+    view = View(data, cut)
+    expected = {("ASV", "Center"): [1.23, 1.35, 1.36], ("PRS", "Guard"): [1.08, 0.85, 1.10],
+                ("PAR", "Center"): [1.58, 1.44, 1.08]}
+    for (team, pos), values in expected.items():
+        got = [view.defense_factor(team, pos, n) for n in (3, 5, 0)]
+        assert got == pytest.approx(values, abs=0.0051), json.dumps([team, got])
+    c.close()
+
+
+def report_page(rows):
+    """A page shaped like the BasketNews table, padded with unknown names up to the minimum."""
+    club = '<tr><td class="injury_reports__team-cell"><a href="/teams/1">{}</a></td></tr>'
+    row = "<tr><td>C</td><td><a>{}</a></td><td><span>{}</span></td><td>Round 10</td><td>x</td></tr>"
+    filler = [("Paris Basketball", f"Someone Unknown{i}", "Out") for i in range(25)]
+    return "".join(club.format(c) + row.format(n, s) for c, n, s in [*rows, *filler])
+
+
+def test_injury_report_statuses_moves_and_manual_override(con, monkeypatch):
+    monkeypatch.setattr(injuries, "CLUBS", injuries.CLUBS | {"aaa": "AAA", "bbb": "BBB"})
+    page = report_page([("AAA", "C1 AAA", "Out"), ("AAA", "G1 AAA", "Game-time"),
+                        ("AAA", "F1 AAA", "Ready"), ("BBB", "F2 AAA", "Out")])
+    unmatched = injuries.store(con, injuries.parse(page))
+    assert len(unmatched) == 25
+    data = load(con)
+    assert data.statuses == {"AAAC1": "out", "AAAG1": "doubt", "AAAF2": "out"}
+    assert data.moved == {"AAAF2": "BBB"}
+    by = {p.player: p for p in project_round(data, 10)}
+    assert "AAAF2" not in by and by["AAAF3"].minutes > 22  # the departure frees up minutes
+    with con:
+        con.execute("INSERT INTO status VALUES ('AAAC1','ok','','')")
+    assert "AAAC1" not in load(con).statuses
+
+
+def test_broken_injury_page_keeps_old_report(con):
+    with pytest.raises(ValueError, match="rows"):
+        injuries.parse("<html><table></table></html>")
+
+
+def test_hidden_aces_are_ranked_and_reported(con):
+    with con:
+        con.execute("UPDATE player_lines SET pir=12 WHERE player='AAAG3'")
+        con.execute("INSERT INTO status VALUES ('AAAG2','out','','')")
+    projections = project_round(load(con), 10)
+    aces = hidden_aces(projections)
+    assert aces[0].player == "AAAG3" and "G2, AAA is out" in aces[0].openings
+    assert all(p.season_minutes <= 15 for p in aces)
+    service.snapshot(con, 10, projections)
+    for i, (a, b) in enumerate(PAIRS[1]):
+        add_game(con, 100 + i, 10, TEAMS[a], TEAMS[b])
+    with con:
+        con.execute("UPDATE player_lines SET pir=20 WHERE player='AAAG3' AND game>=100")
+    r = service.report(con, load(con), 10)
+    assert r["hidden"][0]["p"].player == "AAAG3" and r["hidden_hits"] == 1
+
+
+def test_reports_are_stored_graded_and_frozen(con):
+    service.snapshot(con, 10, project_round(load(con), 10))
+    assert service.save_reports(con) == []  # round 10 has not been played yet
+    for i, (a, b) in enumerate(PAIRS[1]):
+        add_game(con, 100 + i, 10, TEAMS[a], TEAMS[b])
+    assert service.save_reports(con) == [10]
+    r = service.saved_reports(con)[0]
+    live = service.report(con, load(con), 10)
+    assert r["items"] == live["items"] and r["version"] == MODEL_VERSION
+    assert {i["verdict"] for i in r["items"]} <= {"good", "solid", "bad"}
+    total = service.by_version([r])[0]
+    assert total["good"] + total["solid"] + total["bad"] == total["picks"] > 0
+    client = TestClient(web.app, base_url="http://localhost")
+    client.post("/report/10/note", data={"text": "check the centers"})
+    assert "check the centers" in client.get("/report/10").text
+    assert "check the centers" in service.review(con)
+    assert client.get("/model").status_code == 200
+    # Once the next round is finished, the old report no longer changes.
+    for i, (a, b) in enumerate(PAIRS[2]):
+        add_game(con, 110 + i, 11, TEAMS[a], TEAMS[b])
+    with con:
+        con.execute("UPDATE player_lines SET pir=50 WHERE game>=100")
+    assert service.save_reports(con) == []
+    assert service.saved_reports(con)[0]["items"] == r["items"]
+
+
+def test_coach_points_follow_rules():
+    cases = [(1, 10), (10, 10), (11, 20), (20, 20), (21, 25), (-10, -5), (-11, -10), (-21, -20)]
+    assert all(coach.coach_points(m, False) == p for m, p in cases)
+    assert coach.coach_points(15, True) == 10 and coach.coach_points(-15, True) == -5
+
+
+def test_coach_ranking_prefers_stronger_team(con):
+    with con:  # AAA beats everyone convincingly
+        con.execute("UPDATE team_lines SET pts=pts+40 WHERE team='AAA'")
+    ranked = coach.rank_coaches(load(con), 10)
+    assert ranked[0].team == "AAA" and ranked[0].big_win > ranked[0].big_loss
+    assert coach.backtest(load(con), [6, 7, 8])["model"] == 25
+
+
+def test_lineup_uses_captain_sixth_and_bench():
+    values = {"Guard": [10, 9, 2, 1], "Forward": [8, 7, 3, 1], "Center": [6, 5]}
+    # 2-2-1: 40 + captain 10 + sixth man 5 + bench (2+1+3+1)/2
+    assert squad.lineup_value(values) == pytest.approx(58.5)
+
+
+@pytest.fixture
+def team(con):
+    """A team from all four clubs, with prices for everyone."""
+    data = load(con)
+    mine = ["AAAG1", "BBBG1", "CCCG1", "AAAG3", "AAAF1", "BBBF1", "CCCF1", "AAAF2", "AAAC1",
+            "BBBC1"]
+    for p in data.names:
+        service.set_fantasy(con, data, p, data.pos[p], 10.0)
+    with con:
+        con.execute("UPDATE coaches SET price=5")
+        con.executemany("INSERT OR IGNORE INTO coaches (team, price) VALUES (?,5)",
+                        [(t,) for t in TEAMS])
+    squad.save_squad(con, squad.Squad(mine, "AAA", 0.0))
+    return mine
+
+
+def test_plan_replaces_injured_within_limits(con, team):
+    with con:
+        con.execute("INSERT INTO status VALUES ('AAAG1','out','','')")
+    p = squad.plan(con, load(con), 10)
+    assert p.advice[0].player == "AAAG1" and p.advice[0].verdict == "replace"
+    assert "AAAG1" in {s.out for s in p.swaps} and len(p.swaps) <= 4
+    data = load(con)
+    assert all(data.pos[s.out] == data.pos[s.into] for s in p.swaps if s.pos != "Coach")
+    assert p.gain >= squad.MIN_GAIN and p.bank_after >= 0
+    assert len(squad.plan(con, data, 10, limit=1).swaps) == 1
+
+
+def test_plan_respects_budget_and_missing_prices(con, team):
+    data = load(con)
+    with con:
+        con.execute("INSERT INTO status VALUES ('AAAG1','out','','')")
+        for p in data.names:
+            if p not in team:
+                con.execute("UPDATE fantasy SET price=30 WHERE player=?", (p,))
+        con.execute("UPDATE coaches SET price=50 WHERE team!='AAA'")
+    assert squad.plan(con, load(con), 10).swaps == []
+    with con:
+        con.execute("UPDATE fantasy SET price=NULL WHERE player='AAAG1'")
+    p = squad.plan(con, load(con), 10)
+    assert not p.swaps and "G1, AAA" in p.problems[0]
+
+
+def test_squad_pages_and_advice_grading(con, team):
+    client = TestClient(web.app, base_url="http://localhost")
+    form = {"player": team, "coach": "BBB", "bank": "2,5"}
+    assert client.post("/team", data=form).status_code == 200
+    assert squad.get_squad(con) == squad.Squad(team, "BBB", 2.5)
+    assert "twice" in client.post("/team", data=form | {"player": [team[0]] * 2}).text
+    price = {"price": "7", "back": "/coaches"}
+    assert client.post("/price/coach/AAA", data=price).status_code == 200
+    assert squad.coach_prices(con)["AAA"] == 7
+    assert client.post("/price/player/none", data={"price": "7"}).status_code == 400
+    service.snapshot(con, 10, project_round(load(con), 10))
+    for i, (a, b) in enumerate(PAIRS[1]):
+        add_game(con, 100 + i, 10, TEAMS[a], TEAMS[b])
+    assert service.save_reports(con) == [10]
+    advice = service.saved_reports(con)[0]["advice"]
+    assert advice["my_coach"] == "BBB" and advice["my_points"] in (10, -5)
+    assert "Coaches and trades" in client.get("/report/10").text
+    assert "Coaches (" in service.review(con) and "Captain (my team)" in service.review(con)
+    assert set(advice["captains"]) == {"mine", "league"}
+
+
+def test_dataset_import_positions_prices_and_coaches(con, tmp_path):
+    (tmp_path / "fantasy").mkdir()
+    (tmp_path / "player_map.csv").write_text(
+        "player_id,team,dunkest_id,fantasy_team,position,match_method\n"
+        "PAAAC1,AAA,1,XXX,Forward,team_and_name\n"
+        "PAAAG1,AAA,,,Guard,manual\nPAAAG2,AAA,,,,unmatched\n"
+    )
+    (tmp_path / "fantasy" / "players_latest.csv").write_text(
+        "scraped_at_utc,dunkest_id,player,position,team,credits\n"
+        "2099-01-08 23:59,1,C. AAA,Forward,XXX,9.5\n"
+        "2099-01-08 23:59,9,T. Coach,Head Coach,XXX,7.5\n"
+    )
+    r = service.import_dataset(con, tmp_path)
+    assert (r["players"], r["coaches"], r["round"]) == (2, 1, 8)
+    assert r["unpriced"] == ["G1, AAA"] and "G2, AAA" in r["missing"]
+    data = load(con)
+    assert data.pos["AAAC1"] == "Forward" and data.prices["AAAC1"] == (9.5, 8)
+    assert data.price("AAAC1") != 9.5  # round 9 was played after the snapshot
+    assert squad.coach_prices(con) == {"AAA": 7.5}
+    assert without_statuses(data).prices == {}
+
+
+def test_captain_plan_switches_only_when_first_disappoints(con):
+    base = project_round(load(con), 10)
+    early, late, doubtful = base[0], base[1], base[2]
+    early.turn, early.fantasy, early.ceiling, early.minutes = 1, 18, 30, 30
+    late.turn, late.fantasy, late.ceiling, late.minutes = 2, 20, 32, 30
+    doubtful.turn, doubtful.fantasy, doubtful.status = 1, 40, "doubt"
+    steps = captain.plan([early, late, doubtful])
+    assert [s.player for s in steps] == [early.player, late.player]
+    assert steps[0].keep_from == 20 and steps[0].value > 20  # the option to switch has value
+    assert captain.follow(steps, {early.player: 25, late.player: 50}) == (early.player, 25)
+    assert captain.follow(steps, {early.player: 10, late.player: 15}) == (late.player, 15)
+    assert captain.plan([]) == []
+
+
+def test_login_protects_everything_and_limits_guessing(con, monkeypatch):
+    monkeypatch.setenv("ELF_PASSWORD", "secret-password-123")
+    monkeypatch.setattr(auth, "_failures", [])
+    client = TestClient(web.app, base_url="http://localhost", follow_redirects=False)
+    for path in ("/", "/team", "/prices.csv"):
+        assert client.get(path).headers["location"] == "/login"
+    assert client.post("/team", data={"bank": "5"}).headers["location"] == "/login"
+    assert squad.get_squad(con).bank == 0
+    assert client.get("/health").text == "ok"
+    client.cookies.set(auth.COOKIE, "9999999999.fake")
+    assert client.get("/").status_code == 303
+    client.cookies.clear()
+    assert client.post("/login", data={"password": "secret-password-123"}).status_code == 303
+    assert client.get("/").status_code == 200
+    monkeypatch.setenv("ELF_PASSWORD", "new-password-456")
+    assert client.get("/").status_code == 303  # changing the password logs out
+    codes = [client.post("/login", data={"password": "x"}).status_code for _ in range(6)]
+    assert codes == [401] * 5 + [429]
+
+
+def test_public_host_requires_strong_password(monkeypatch):
+    monkeypatch.setenv("ELF_HOST", "example.test")
+    monkeypatch.setenv("ELF_PASSWORD", "short")
+    with pytest.raises(RuntimeError, match="ELF_PASSWORD"):
+        auth.check_config()
+
+
+def test_confirming_club_prices_builds_history(con):
+    client = TestClient(web.app, base_url="http://localhost")
+    form = {"team": "AAA", "code": ["AAAG1", "AAAC1"], "pos": ["Guard", "Forward"],
+            "price": ["7,5", ""], "coach_price": "6"}
+    bad = client.post("/prices", data=form | {"price": ["7,5", "abc"]})
+    assert "Not saved" in bad.text and load(con).prices == {}  # all or nothing
+    assert "BBB" in client.post("/prices", data=form).text  # opens the next club
+    data = load(con)
+    assert data.price("AAAG1") == 7.5 and data.price("AAAC1") is None
+    assert data.pos["AAAC1"] == "Forward" and squad.coach_prices(con) == {"AAA": 6}
+    assert service.confirmed_clubs(con, 9) == {"AAA"}
+    history = client.get("/prices.csv").text
+    assert "9,player,AAAG1" in history and "9,coach,AAA" in history and "club" not in history
+
+
+def test_backup_is_daily_and_limited(con, tmp_path):
+    folder = tmp_path / "backup"
+    folder.mkdir()
+    for day in range(1, 21):
+        (folder / f"elf-2020-01-{day:02}.db").touch()
+    service.backup(con, folder, keep=5)
+    files = sorted(f.name for f in folder.iterdir())
+    assert len(files) == 5 and connect(folder / files[-1]).execute(
+        "SELECT COUNT(*) FROM players").fetchone()[0] == 32
+
+
+def entries(points=None):
+    """Two turns: G1, G2, F1, F2 and C1 play first, the others second."""
+    result = []
+    for code, pos, turn, mean in (
+        ("G1", "Guard", 1, 15), ("G2", "Guard", 1, 14), ("G3", "Guard", 2, 12),
+        ("G4", "Guard", 2, 3), ("F1", "Forward", 1, 15), ("F2", "Forward", 1, 14),
+        ("F3", "Forward", 2, 11), ("F4", "Forward", 2, 3), ("C1", "Center", 1, 16),
+        ("C2", "Center", 2, 10),
+    ):
+        result.append(lineup.Entry(code, pos, turn, mean, 7, (points or {}).get(code)))
+    return result
+
+
+def test_lineup_changes_follow_the_rules():
+    opening = lineup.Lineup(["G1", "G2", "F1", "F2", "C1"], "G3", "G1")
+    good = {"G1": 20, "G2": 18, "F1": 20, "F2": 16, "C1": 25}
+    kept = lineup.recommend(entries(good), 2, opening)
+    assert kept.on == kept.off == [] and kept.gain == 0
+    weak = lineup.recommend(entries(good | {"F2": 2, "C1": 9.5}), 2, opening)
+    assert set(weak.off) == {"F2", "C1"} and set(weak.on) == {"F3", "C2"}
+    assert weak.gain >= (11 - 2 + 10 - 9.5) / 2
+    # F2 has played on the bench, so no result can bring them on.
+    benched = lineup.Lineup(["G1", "G2", "F1", "F3", "C1"], "G3", "G1")
+    late = lineup.recommend(entries(good | {"F1": 0, "F2": 50}), 2, benched)
+    assert "F2" not in late.lineup.field and late.lineup.sixth != "F2"
+    limits = {w.player: w for w in lineup.watch(entries(), 1, opening)}
+    assert limits["C1"].into == "C2" and limits["C1"].below == pytest.approx(10)
+    turn = {e.code: e.turn for e in entries()}
+    assert all(turn[w.into] == 2 and w.into != opening.sixth for w in limits.values())
+    with pytest.raises(ValueError, match="full squad"):
+        lineup.recommend(entries()[:9], 1)
+
+
+def test_lineup_score_and_validation():
+    five = ["G1", "G2", "F1", "F2", "C1"]
+    pos = {e.code: e.pos for e in entries()}
+    ok = lineup.Lineup(five, "G3", "C1")
+    assert not lineup.problem(pos, ok)
+    # 5 starters + captain again + sixth man + half of 4 on the bench
+    assert lineup.score(ok, list(pos), dict.fromkeys(pos, 10.0)) == 90
+    assert "starting five" in lineup.problem(pos, lineup.Lineup(five[:4], "G3", "G1"))
+    assert "captain" in lineup.problem(pos, lineup.Lineup(five, "G3", "C2"))
+    assert "sixth" in lineup.problem(pos, lineup.Lineup(five, "C1", "C1"))
+
+
+def test_lineup_between_turns_from_page_to_report(con, team, monkeypatch):
+    with con:  # AAA-CCC stays in T1, BBB-DDD moves to T2
+        con.execute("UPDATE games SET utc='2099-01-11T19:00:00Z', local_date='2099-01-11' "
+                    "WHERE round=10 AND home='BBB'")
+    now = ["2099-01-10T10:00:00Z"]
+    monkeypatch.setattr(service, "now_utc", lambda: now[0])
+    client = TestClient(web.app, base_url="http://localhost")
+    service.snapshot(con, 10, project_round(load(con), 10))
+    service.snapshot_advice(con)
+    state = service.lineup_state(con, load(con))
+    assert (state.turn, state.live, state.last, state.current) == (1, None, 2, None)
+    opening = state.change.lineup
+    now[0] = "2099-01-10T20:00:00Z"
+    state = service.lineup_state(con, load(con))
+    assert state.live == 1 and state.change is None and state.current == opening
+    assert "T1 is in progress" in client.get("/lineup").text
+    add_game(con, 100, 10, "AAA", "CCC")
+    with con:  # restore T2 (add_game rewrote only its own game) and let everyone in T1 fail
+        con.execute("UPDATE player_lines SET pir=0 WHERE game=100")
+    now[0] = "2099-01-11T08:00:00Z"
+    state = service.lineup_state(con, load(con))
+    assert state.turn == 2 and state.live is None and state.source == "auto"
+    assert state.change.on and all(state.entries[p].points is None for p in state.change.on)
+    assert state.entries[state.change.lineup.captain].turn == 2
+    sent = []
+    monkeypatch.setattr(service, "telegram", lambda text: sent.append(text) or True)
+    assert service.notify(con) == ["lineup"] and service.notify(con) == []
+    assert "New captain" in sent[0] or "Keep the captain" in sent[0]
+    page = client.get("/lineup").text
+    assert "What to change before T2" in page and "I made these changes" in page
+    best = state.change.lineup
+    form = {"player": team, "captain": best.captain, "role": [
+        "start" if p in best.field else "sixth" if p == best.sixth else "bench" for p in team]}
+    assert "not saved" in client.post("/lineup", data=form | {"captain": ""}).text
+    assert "Lineup saved" in client.post("/lineup", data=form).text
+    state = service.lineup_state(con, load(con))
+    assert state.source == "user" and not state.change.on and not state.change.off
+    add_game(con, 101, 10, "BBB", "DDD")
+    assert service.save_reports(con) == [10]
+    graded = service.saved_reports(con)[0]["advice"]["lineup"]
+    assert graded["gain"] > 0 and not graded["assumed"]
+    assert "after the changes between turns" in client.get("/report/10").text
+    assert "Lineup: opening" in service.review(con)

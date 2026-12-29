@@ -1,0 +1,66 @@
+# Algorithm log
+
+Rules for changes:
+
+1. Before discussing, run `elf review` (actual performance) and `elf backtest` (whole season).
+2. One round is about 25 picks, too few for a conclusion. We change what repeats over several rounds.
+3. A change must also be better on rounds that were not used to choose it.
+4. With every change, bump `MODEL_VERSION` in `elf/model.py` and add an entry here.
+
+## v1.2 (29 Dec 2026, before round 20)
+
+- Fantasy positions instead of API positions (they also change the defense factors) and real prices,
+  which enables the "cheap" signal and the trade package. Prices were captured on 27 Dec, after
+  round 19.
+- The backtest does not see today's prices, so the "cheap" signal cannot be judged there. It is
+  tracked from round 20.
+- Captain: a plan by turn. The T1 captain is kept if they score at least what is expected from the
+  next one. On 2,800 random teams (rounds 6-19): plan 20.4, best projection 18.2, best average 17.7
+  points before doubling.
+
+- Lineup between turns: a starter is replaced when they scored less than the replacement is expected
+  to. On 350 random teams (rounds 6-19) this brings 123.6 points without the coach, versus 114.5 for
+  the best lineup by projection left unchanged. Better in all 14 rounds. The test knows who did not
+  play only after the turn, as in the game.
+
+## v1.1 (29 Dec 2026, before round 20)
+
+- Heirs get 25% of an absent player's minutes, not 100%. Checked on real absences from the box
+  scores: 100% predicted about +10 minutes where the actual gain was +3. With 25% the minutes error
+  is the smallest both in rounds 6-13 (4.61) and 14-19 (4.44), versus 5.21 and 5.40.
+- The "role" signal after that: 44% (6-13) and 55% (14-19) broke out, but on only 45 player games.
+- Caveat: the check knows who did not play, which is not always known before a game.
+
+## v1.0 (29 Dec 2026)
+
+- Projection: PIR per minute × expected minutes × defense per 100 possessions × pace, then the win
+  bonus.
+- Minutes from a longer period (half-life of 8 games, roughly L10). MAE 5.81, versus 5.83 with a
+  shorter one.
+- A pick needs a matchup, a new role or a low price, and a projection above the player's own average.
+- Hidden aces: average up to 15 min and PIR per minute in the top third. In the backtest 13.7% scored
+  15+ points, versus 5.3% of other small-role players.
+- Injuries and transfers from the BasketNews report.
+- Coach: expected points from the distribution of the point difference. The top choice in rounds 6-19
+  brings about 10 points per round, the average coach 3.3.
+- Trades: the package that raises the team's expected points the most over the next three rounds
+  (weights 1, 0.5, 0.25), within the budget and with at most 6 players from one club. A trade must
+  bring at least 1 point per round.
+
+Tried and rejected:
+
+- Trend of minutes and output in the projection: does not reduce the error.
+- Rising minutes as a stand-alone pick criterion: +0.10 points, practically nothing.
+- Individual home/away patterns: they do not repeat (r = 0.05). The general effect is +0.8 PIR.
+
+To check once more rounds are in:
+
+- Whether the "role" signal keeps its edge on the saved picks too.
+- Whether an opening helps hidden aces.
+- A small home-court bonus in the projection.
+- The home coach against the weakest visitor: 15.0 points per round in the backtest, but on 14 rounds
+  and chosen after the fact. Tracked as a comparison on the Coaches page.
+- Whether the suggested trades really bring more than the players they replaced.
+
+Before next season: game codes repeat from season to season, so a new season needs its own database
+(`ELF_DB`) and a change of `SEASON` in `elf/sync.py`. Keep the 2026/27 database for tuning the model.

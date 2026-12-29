@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block title %}Players{% endblock %}{% block body %}
+<h1>Players &amp; injuries</h1>
+<div class="bar"><form><label>Team <select name="team" onchange="this.form.submit()"><option value="">To check</option>{% for t in teams %}<option value="{{ t }}" {{ "selected" if t == team }}>{{ names[t] }}</option>{% endfor %}</select></label></form>
+<form method="post" action="/import" enctype="multipart/form-data"><label>CSV with prices <input type="file" name="file" accept=".csv" required></label> <button>Import</button></form>
+<a href="/fantasy.csv">Download a CSV to fill in</a><small class="dim">Prices: {{ priced }} of {{ total }}</small></div>
+<p class="dim">{% if not team %}Showing players from the injury report and those who missed the latest games. {% endif %}After every round an entered price is moved by a formula estimate; correct it when it drifts.</p>
+<p>Injuries: <a href="{{ source }}" rel="noreferrer">BasketNews</a>, downloaded {{ injuries_sync|local }}. Your choice of status takes priority; “automatic” goes back to the report.{% if stale %} <b class="bad">The report is out of date.</b>{% endif %}</p>
+{% if unmatched %}<details><summary>Unmatched in the report (mostly have not played this season)</summary><p class="dim">{{ unmatched }}</p></details>{% endif %}
+<div class="scroll"><table><tr><th>Player<th>Team<th class="r">Min<th class="r">Missed<th>Report<th>Status, position, price, note</tr>
+{% for r in rows %}<tr><td>{{ r.name }}<td>{{ r.team }}<td class="r">{{ "%.0f"|format(r.minutes) }}<td class="r {{ 'bad' if r.missed }}">{{ r.missed }}<td class="wrap" style="min-width:180px">{% if r.report %}<b>{{ r.report.raw }}</b> <small class="dim">{{ r.report.note }}</small>{% endif %}<td><form method="post" action="/players/{{ r.code }}"><input type="hidden" name="team" value="{{ team }}">
+<select name="status" aria-label="Status"><option value="">automatic</option><option value="ok" {{ "selected" if r.status == "ok" }}>playing</option>{% for k, v in STATUSES.items() %}<option value="{{ k }}" {{ "selected" if k == r.status }}>{{ v }}</option>{% endfor %}</select>
+<select name="pos" aria-label="Position">{% for p in POSITIONS %}<option value="{{ p }}" {{ "selected" if p == r.pos }}>{{ p }}</option>{% endfor %}</select>
+<input name="price" size="4" style="width:60px" inputmode="decimal" aria-label="Price" placeholder="price" value="{{ r.price if r.price is not none }}">
+<input name="note" size="9" style="width:90px" aria-label="Note" placeholder="note" value="{{ r.note }}"> <button>Save</button></form></tr>
+{% else %}<tr><td colspan="6">No players to check.</tr>{% endfor %}</table></div>{% endblock %}
