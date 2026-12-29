@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse,
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import auth, backtest, captain, coach, injuries, lineup, service, squad
+from . import auth, backtest, captain, coach, injuries, lineup, service, squad, trends
 from .db import DEFAULT_PATH, connect, get_meta
 from .model import POSITIONS, STATUSES, View, hidden_aces, load, pick, project_round
 from .sync import sync
@@ -295,6 +295,33 @@ def captains(request: Request, con: Con) -> Response:
                  top=captain.eligible(projections)[:12], mine=mine,
                  own=[p for p in captain.eligible(projections) if p.player in mine],
                  by={p.player: p for p in projections}, back=captain.backtest(data, done))
+
+
+@app.get("/trends")
+def trends_page(request: Request, con: Con, team: str = "") -> Response:
+    """Team trends by position and for coaches. They do not affect the projections."""
+    data = load(con)
+    if not data.finished_rounds():
+        return _back("/", "No finished rounds")
+    cells = trends.table(View(data))
+    records = trends.coaches(data)
+    rnd = data.next_round()
+    hot, cold = trends.matchups(data, cells, rnd) if rnd else ([], [])
+    mine = squad.get_squad(con)
+    my_players: dict[tuple[str, str], list[str]] = {}
+    for p in mine.players:
+        club = data.moved.get(p, data.player_lines[p][-1].team)
+        my_players.setdefault((club, data.pos[p]), []).append(data.names[p])
+    team = team if team in cells["attack"] else ""
+    return _page(
+        request, "trends.html", con, team=team, rnd=rnd, names=data.teams, cells=cells,
+        teams=sorted(cells["attack"], key=lambda t: data.teams[t]), positions=POSITIONS,
+        records=records, record=records.get(team), coach=_coach_names(con).get(team),
+        league={v: trends.league_coach_average(records, v) for v in ("home", "road", "all")},
+        hot=hot, cold=cold, mine=my_players, my_coach=mine.coach, coach_names=_coach_names(con),
+        coach_rows=trends.coach_matchups(data, records, rnd) if rnd else [],
+        past=[] if team else trends.history(data),
+    )
 
 
 @app.get("/lineup")

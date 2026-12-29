@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from elf import auth, captain, coach, injuries, lineup, service, squad, web
+from elf import auth, captain, coach, injuries, lineup, service, squad, trends, web
 from elf.db import DEFAULT_PATH, connect
 from elf.model import (
     MODEL_VERSION,
@@ -532,3 +532,20 @@ def test_lineup_between_turns_from_page_to_report(con, team, monkeypatch):
     assert graded["gain"] > 0 and not graded["assumed"]
     assert "after the changes between turns" in client.get("/report/10").text
     assert "Lineup: opening" in service.review(con)
+
+
+def test_trends_show_double_signal_and_coach_records(con):
+    with con:  # BBB centers score more; in round 10 they play DDD, which allows a lot to centers
+        con.execute("UPDATE player_lines SET pir=pir*1.6 WHERE player IN ('BBBC1','BBBC2')")
+    data = load(con)
+    cells = trends.table(View(data))
+    assert cells["attack"]["BBB"]["Center"].season > 1.1
+    assert cells["defense"]["DDD"]["Center"].rank == 1
+    hot, _ = trends.matchups(data, cells, 10)
+    assert ("BBB", "DDD", "Center") in {(m.team, m.opp, m.pos) for m in hot}
+    records = trends.coaches(data)
+    assert records["AAA"]["own"]["all"].games == 9 == records["AAA"]["against"]["all"].games
+    assert {h["name"]: h["n"] for h in trends.history(data)}["All cases"] == 24
+    client = TestClient(web.app, base_url="http://localhost")
+    assert "Both high" in client.get("/trends").text
+    assert "What they score" in client.get("/trends?team=BBB").text

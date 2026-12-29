@@ -29,6 +29,10 @@ database for the first time takes about half a minute.
 
 Picks are saved on every refresh and status change, and frozen once the game starts.
 
+**Trends** shows, for every team, what it scores and allows by position and how coaches do with and
+against it, with double signals for the next round. It is for reading only and does not change the
+projections.
+
 ## Tracking and changing the algorithm
 
 When a round finishes, the next refresh permanently writes a report to the database: every pick with

@@ -23,6 +23,10 @@ Rules for changes:
   the best lineup by projection left unchanged. Better in all 14 rounds. The test knows who did not
   play only after the turn, as in the game.
 
+- Trends page (not used in projections). Rounds 8-19, attack and defense both at 1.10 or more: the
+  position scored 33% above the league average (84 cases, 77% above), but only 7% above that team's
+  own average.
+
 ## v1.1 (29 Dec 2026, before round 20)
 
 - Heirs get 25% of an absent player's minutes, not 100%. Checked on real absences from the box
