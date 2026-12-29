@@ -16,6 +16,7 @@ from elf import (
     builder,
     captain,
     coach,
+    impact,
     injuries,
     lineup,
     risers,
@@ -184,7 +185,7 @@ def test_notify_sends_only_on_change(con, monkeypatch):
 
 def test_web_pages_and_status_form(con):
     client = TestClient(web.app, base_url="http://localhost")  # without "with": no sync loop
-    for path in ("/", "/aces", "/prices", "/prices.csv", "/captain", "/risers", "/coaches",
+    for path in ("/", "/aces", "/key", "/prices", "/prices.csv", "/captain", "/risers", "/coaches",
                  "/lineup", "/team", "/defenses", "/players", "/players?team=AAA", "/report",
                  "/model", "/fantasy.csv"):
         assert client.get(path).status_code == 200, path
@@ -796,3 +797,33 @@ def test_injured_regular_keeps_the_role_on_return(con):
         con.execute("UPDATE player_lines SET secs=1800, pir=15 WHERE player='AAAG1' AND game IN "
                     "(SELECT code FROM games WHERE round=9)")
     assert View(load(con)).play_chance("AAAG1", "AAA") == pytest.approx(1.0)
+
+
+def test_key_players_and_stand_ins(con):
+    data = load(con)
+    rows = {x.player: x for x in impact.key_players(data, 10)}
+    assert "AAAG3" not in rows and rows["AAAC1"].thin and not rows["AAAG1"].thin
+    assert rows["AAAG1"].share > rows["AAAG2"].share
+    guard = rows["AAAG1"].stand_ins[0]
+    assert data.pos[guard.player] == "Guard" and guard.minutes[1] > guard.minutes[0]
+    assert "AAAG1" not in {x.player for x in impact.key_players(
+        replace(data, statuses={"AAAG1": "out"}), 10)}
+
+
+def test_cover_note_follows_the_missing_regular(con):
+    # AAAG1 sits out rounds 7 and 8, and AAAG3 plays only then.
+    sql = "(SELECT code FROM games WHERE round {})"
+    with con:
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG1' AND game IN "
+                    + sql.format("IN (7, 8)"))
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG3' AND game IN "
+                    + sql.format("NOT IN (7, 8)"))
+    data = load(con)
+    note = impact.covers(View(data))["AAAG3"]
+    assert (note.regular, note.rounds, note.state) == ("AAAG1", [7, 8], "back")
+    assert note.without == 15 and note.usual == 0
+    hurt = replace(data, statuses={"AAAG1": "out"})
+    assert impact.covers(View(hurt))["AAAG3"].state == "out"
+    assert "AAAF3" not in impact.covers(View(data))
+    page = TestClient(web.app, base_url="http://localhost").get("/").text
+    assert "was out, 0 otherwise; now back" in page

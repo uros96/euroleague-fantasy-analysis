@@ -30,6 +30,7 @@ from . import (
     builder,
     captain,
     coach,
+    impact,
     injuries,
     lineup,
     risers,
@@ -131,7 +132,7 @@ NAV = (
     ("My team", (("/team", "Team"), ("/trades", "Trades"), ("/build", "Ideal team"),
                  ("/simulate", "Simulation"))),
     ("Market", (("/risers", "Price risers"), ("/aces", "Hidden aces"), ("/prices", "Prices"))),
-    ("Clubs", (("/trends", "Trends"), ("/defenses", "Defenses"),
+    ("Clubs", (("/trends", "Trends"), ("/key", "Key players"), ("/defenses", "Defenses"),
                ("/players", "Players and injuries"))),
     ("Review", (("/report", "Round report"), ("/model", "Model"))),
 )
@@ -302,6 +303,7 @@ def index(request: Request, con: Con) -> Response:
                  projections=sorted(projections, key=lambda p: -p.expected),
                  games=data.round_games(rnd) if rnd else [], stale=injuries.stale(con),
                  breakouts=risers.breakouts(data, service.trade_round(data)),
+                 covers=impact.covers(View(data)),
                  clubs=_clubs(data), turns=sorted({p.turn for p in projections}))
 
 
@@ -311,7 +313,8 @@ def aces(request: Request, con: Con) -> Response:
     data, rnd, projections = service.current(con)
     notes = {r["player"]: r["note"] for r in con.execute("SELECT * FROM injuries")}
     return _page(request, "aces.html", con, rnd=rnd, aces=hidden_aces(projections), notes=notes,
-                 teams=data.teams, stale=injuries.stale(con))
+                 covers=impact.covers(View(data)), names=data.names, teams=data.teams,
+                 stale=injuries.stale(con))
 
 
 def _coach_names(con: sqlite3.Connection) -> dict[str, str]:
@@ -382,6 +385,20 @@ def trends_page(request: Request, con: Con, team: str = "") -> Response:
     )
 
 
+@app.get("/key")
+def key_players_page(request: Request, con: Con) -> Response:
+    """Who each team depends on and who steps in without them."""
+    data, rnd, projections = service.current(con)
+    rows = impact.key_players(data, rnd, service.get_params(con)) if rnd else []
+    view = View(data)
+    games = {x.player: g for x in rows
+             for g in risers.fixtures(data, view, x.player, x.team, rnd) if g.round == rnd}
+    return _page(request, "key.html", con, rnd=rnd, rows=rows, names=data.names, games=games,
+                 mine=set(squad.get_squad(con).players), clubs=_clubs(data),
+                 turn={p.player: p.turn for p in projections},
+                 turns=sorted({p.turn for p in projections}))
+
+
 @app.get("/risers")
 def price_risers(request: Request, con: Con) -> Response:
     """Players whose price is likely to rise."""
@@ -395,7 +412,7 @@ def price_risers(request: Request, con: Con) -> Response:
         mine=mine, count=max((len(x.points) for x in rows), default=0), top=rows[:20],
         own=[x for x in rows if x.player in mine], target=risers.TARGET, cheap_limit=risers.CHEAP,
         cheap=[x for x in rows if x.price <= risers.CHEAP][:12], shooter=risers.SHOOTER,
-        breakouts=big, big={x.player for x in big},
+        breakouts=big, big={x.player for x in big}, covers=impact.covers(View(data)),
     )
 
 

@@ -7,6 +7,22 @@ Rules for changes:
 3. A change must also be better on rounds that were not used to choose it.
 4. With every change, bump `MODEL_VERSION` in `elf/model.py` and add an entry here.
 
+## Notes without a change to the model (29 Dec 2026)
+
+- New note: minutes that came while a regular at the same position was out. When the regular was
+  back, the stand-in played less than projected: 14.6 minutes instead of 18.1 this season (143
+  cases) and 15.4 instead of 18.5 last season (435), and scored 1.0 and 0.8 points less than
+  expected. Other players were also below the projected minutes, but by 1.7 and 2.0. A candidate
+  for the next version.
+- New page Key players: team share, PIR lost without the player, and stand-ins.
+- Tried and rejected as a correction: team share, alone or with the opponent's defense or the win
+  chance. At an equal projection a higher share gave -0.1 +/- 0.7 and +0.3 +/- 0.4 points. A
+  correction for the defense, fitted on one season, made the error in the other slightly worse.
+  Being a favourite helped players with a big share last season (+0.31 points per 10% of win
+  chance), but this season the effect is smaller and uncertain (+0.11).
+- Also rejected: adjusting a team's strength for its absent key players. Teams without one were
+  weaker than expected last season and stronger this season.
+
 ## v1.5 (29 Dec 2026)
 
 - Every projection now has a chance of playing, and the points shown and used for the team, trades,

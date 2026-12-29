@@ -39,6 +39,10 @@ Picks are saved on every refresh and status change, and frozen once the game sta
 against it, with double signals for the next round. It is for reading only and does not change the
 projections.
 
+**Key players** shows how much each team depends on a player and who gets the minutes without them.
+A note on **Picks**, **Hidden aces** and **Price risers** says when someone's minutes came while a
+regular at the same position was out, and whether that regular is back. Both are for reading only.
+
 **Price risers** lists players whose price is likely to go up over the next three rounds, with a separate
 list of cheap ones, an alert (also on **Picks** and Telegram) when a quiet cheap player has a big
 game, and shows which of your own are likely to lose value.

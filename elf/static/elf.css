@@ -59,7 +59,7 @@ th,td{padding:8px 12px;text-align:left;border-bottom:1px solid var(--line);white
 tr:last-child>td{border-bottom:0}
 th{font-size:14px;font-weight:600;color:var(--dim);vertical-align:bottom}
 th.r,td.r{text-align:right}
-td.wrap{white-space:normal}
+td.wrap{white-space:normal;min-width:15em}
 tbody tr:hover{background:color-mix(in srgb,var(--soft) 45%,transparent)}
 input,select,textarea,button,.button{font:inherit;color:inherit;background:var(--field);border:1px solid var(--line);border-radius:4px;padding:6px 10px}
 input::placeholder{color:var(--dim);opacity:1}

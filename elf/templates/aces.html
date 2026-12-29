@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% block title %}Hidden aces{% endblock %}{% block body %}
+{% extends "base.html" %}{% import "_ui.html" as ui with context %}{% block title %}Hidden aces{% endblock %}{% block body %}
 <h1>Hidden aces{% if rnd %}, round {{ rnd }}{% endif %}</h1>
 <p>They average up to 15 minutes but produce a lot per minute. They are ordered by potential and by how likely they are to play, with a label when someone at the same position has left an opening.</p>
 <p class="dim">The risk is high: even a good candidate reaches 15+ points only about once in six to eight games (see <a href="/model">Model</a>). Potential is an estimate for 21 minutes of play, not the expected score.</p>
@@ -9,6 +9,7 @@
 <ul><li>PIR per minute {{ "%.2f"|format(p.rate) }}, {{ "%.0f"|format(p.season_minutes) }} min on average</li>
 {% for x in p.openings %}<li><b>Opening:</b> {{ x }}</li>{% else %}<li>No new opening in the rotation</li>{% endfor %}
 {% if "matchup" in p.signals %}<li>{{ teams[p.opp] }} defends this position poorly: L5 {{ "%.2f"|format(p.d_l5) }}</li>{% endif %}
+{% if p.player in covers %}<li>{{ ui.cover(covers[p.player], names) }}</li>{% endif %}
 {% if p.missed %}<li class="bad">Missed the last game</li>{% endif %}
 {% if p.player in notes %}<li>Report: {{ notes[p.player] }}</li>{% endif %}</ul>
 <small class="dim">Expected now: {{ "%.0f"|format(p.minutes) }} min, {{ "%.0f"|format(p.fantasy) }} points if used, {{ "%.0f"|format(100*p.play) }}% chance of playing</small></article>
