@@ -15,6 +15,7 @@ from .db import set_meta
 log = logging.getLogger(__name__)
 BASE = "https://api-live.euroleague.net"
 SEASON = "E2026"
+COACH_ROUNDS = 4  # enough to notice a new coach
 CORRECTION_DAYS = 3  # stats get corrected afterwards, so recent games are fetched again
 
 
@@ -78,8 +79,13 @@ def store_box(con: sqlite3.Connection, code: int, box: dict[str, Any]) -> None:
                  t["fieldGoalsAttemptedTotal"], t["offensiveRebounds"], t["turnovers"],
                  t["freeThrowsAttempted"]),
             )
-            coach = (box[side].get("coach") or {}).get("name")
-            if coach:
+            coach = (box[side].get("coach") or {}).get("name") or ""
+            con.execute("INSERT OR REPLACE INTO game_coaches VALUES (?,?,?)", (code, team, coach))
+            newer = con.execute(
+                "SELECT 1 FROM game_coaches c JOIN games g ON g.code=c.game "
+                "WHERE c.team=? AND c.name!='' AND g.utc>?", (team, g["utc"])
+            ).fetchone()
+            if coach and not newer:
                 con.execute(
                     "INSERT INTO coaches (team, name) VALUES (?,?) "
                     "ON CONFLICT(team) DO UPDATE SET name=excluded.name", (team, coach),
@@ -120,11 +126,11 @@ def sync(con: sqlite3.Connection) -> SyncResult:
             for row in con.execute(
                 "SELECT code FROM games WHERE played=1 AND "
                 "(utc > ? OR code NOT IN (SELECT game FROM team_lines) "
-                # Database without coach names: repeat the last played round.
                 "OR code NOT IN (SELECT game FROM details) "
-                "OR (round = (SELECT MAX(round) FROM games WHERE played=1) "
-                "AND home NOT IN (SELECT team FROM coaches))) ORDER BY utc",
-                (recent,),
+                # Database without coach names: repeat only the latest rounds.
+                "OR (round > (SELECT MAX(round) FROM games WHERE played=1) - ? "
+                "AND code NOT IN (SELECT game FROM game_coaches))) ORDER BY utc",
+                (recent, COACH_ROUNDS),
             )
         ]
 

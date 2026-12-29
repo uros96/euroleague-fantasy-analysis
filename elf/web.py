@@ -299,11 +299,17 @@ def price_history(con: Con) -> Response:
 def index(request: Request, con: Con) -> Response:
     """Picks for the next round."""
     data, rnd, projections = service.current(con)
+    roles, upcoming = impact.new_roles(View(data)), service.trade_round(data)
+    ahead = projections  # while a round is in progress, the next decision is about the one after
+    if roles and upcoming and upcoming != rnd:
+        ahead = project_round(data, upcoming, params=service.get_params(con))
     return _page(request, "index.html", con, data=data, rnd=rnd, picks=pick(projections),
                  projections=sorted(projections, key=lambda p: -p.expected),
                  games=data.round_games(rnd) if rnd else [], stale=injuries.stale(con),
                  breakouts=risers.breakouts(data, service.trade_round(data)),
-                 covers=impact.covers(View(data)),
+                 covers=impact.covers(View(data)), roles=roles, upcoming=upcoming,
+                 by_player={p.player: p for p in ahead},
+                 mine=set(squad.get_squad(con).players),
                  clubs=_clubs(data), turns=sorted({p.turn for p in projections}))
 
 

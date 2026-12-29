@@ -1,5 +1,4 @@
-"""Who a team depends on and who steps in without them. Only for reading.
-"""
+"""Who a team depends on, who steps in, and whose role a new coach changed. Only for reading."""
 
 import copy
 from dataclasses import dataclass, replace
@@ -7,6 +6,8 @@ from dataclasses import dataclass, replace
 from .model import Cover, Data, Params, Projection, View, _project_team, turns
 
 KEY_MINUTES = 18.0  # who counts as a key player
+NEW_COACH_GAMES = 3  # how long a coach counts as new
+ROLE_CHANGE = 8.0  # minutes gained or lost in the coach's first game
 
 
 @dataclass
@@ -35,6 +36,52 @@ class Impact:
     def thin(self) -> bool:
         """Whether the others at the position together play less than this player."""
         return self.cover < self.minutes
+
+
+@dataclass
+class NewRole:
+    """A player whose minutes changed as soon as a new coach took over."""
+
+    player: str
+    team: str
+    coach: str
+    round: int  # the coach's first
+    before: float  # average minutes in the last five games before, counting games sat out
+    sat_out: int  # how many games in a row the player had missed before
+    minutes: list[float]  # in each game under the new coach
+
+    @property
+    def up(self) -> bool:
+        """Whether the player got more minutes."""
+        return self.minutes[0] > self.before
+
+
+def new_roles(view: View) -> list[NewRole]:
+    """Role changes under coaches with at most ``NEW_COACH_GAMES`` games, biggest first."""
+    result = []
+    for team, games in view.team_lines.items():
+        names = [view.data.coaches.get((x.game, team), "") for x in games]
+        since = len(names)
+        while since and names[since - 1] and names[since - 1] == names[-1]:
+            since -= 1
+        led = len(names) - since
+        # The coach before must be known, and one who only missed a few games is not new.
+        if not 1 <= led <= NEW_COACH_GAMES or since < 4 or not names[since - 1] \
+                or names[-1] in names[:since]:
+            continue
+        for p in view.rosters[team]:
+            if view.data.statuses.get(p) == "out":
+                continue  # the reason is known, and it is not the coach
+            played = [view.minutes.get((x.game, p), 0) for x in games]
+            before, after = played[max(0, since - 5):since], played[since:]
+            average, now = sum(before) / len(before), sum(after) / len(after)
+            first = after[0] - average
+            # The change must be visible in the first game and at least half of it must last.
+            if abs(first) < ROLE_CHANGE or (now - average) / first < 0.5:
+                continue
+            sat_out = next((i for i, m in enumerate(reversed(before)) if m > 0), len(before))
+            result.append(NewRole(p, team, names[-1], games[since].round, average, sat_out, after))
+    return sorted(result, key=lambda x: x.before - x.minutes[0])
 
 
 def key_players(data: Data, rnd: int, params: Params | None = None) -> list[Impact]:

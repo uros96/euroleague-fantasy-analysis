@@ -920,3 +920,45 @@ def test_injury_report_is_frozen_before_the_round(con):
     assert kept(10) == frozen
     report("Ready", "2099-01-11T12:00:00Z")  # between turns: already for the next round
     assert kept(10) == frozen and set(kept(11).values()) == {(1, "Ready")}
+
+
+def test_new_coach_changes_role(con):
+    sql = "(SELECT code FROM games WHERE round {})"
+    with con:  # AAAG3 sits out until the new coach arrives in round 9, AAAG2 loses the place
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG3' AND game IN "
+                    + sql.format("BETWEEN 5 AND 8"))
+        con.execute("UPDATE player_lines SET secs=300, pir=2 WHERE player='AAAG2' AND game IN "
+                    + sql.format("= 9"))
+    assert impact.new_roles(View(load(con))) == []  # no coach names
+
+    def coaches(old, new):
+        with con:
+            con.execute("DELETE FROM game_coaches")
+            con.execute("INSERT INTO game_coaches SELECT game, team, CASE WHEN game IN "
+                        + sql.format("= 9") + " THEN ? ELSE ? END FROM team_lines", (new, old))
+        return {x.player: x for x in impact.new_roles(View(load(con)))}
+
+    assert coaches("OLD, COACH", "OLD, COACH") == {}
+    found = coaches("OLD, COACH", "NEW, COACH")
+    assert set(found) == {"AAAG3", "AAAG2"}
+    gained = found["AAAG3"]
+    assert gained.up and (gained.round, gained.sat_out, gained.minutes) == (9, 4, [15])
+    assert not found["AAAG2"].up
+    out = replace(load(con), statuses={"AAAG2": "out"})
+    assert [x.player for x in impact.new_roles(View(out))] == ["AAAG3"]
+    page = TestClient(web.app, base_url="http://localhost").get("/").text
+    assert "New coach, new role" in page
+    with con:  # the head coach is back after one game: not a new coach
+        con.execute("UPDATE game_coaches SET name='NEW, COACH' WHERE game IN "
+                    + sql.format("= 5"))
+    assert impact.new_roles(View(load(con))) == []
+
+
+def test_older_box_does_not_bring_back_the_old_coach(con):
+    box = add_game(con, 120, 12, "AAA", "BBB")
+    old = add_game(con, 121, 11, "AAA", "CCC")
+    box["local"]["coach"], old["local"]["coach"] = {"name": "NEW, COACH"}, {"name": "OLD, COACH"}
+    store_box(con, 120, box)
+    store_box(con, 121, old)
+    name = "SELECT name FROM coaches WHERE team='AAA'"
+    assert con.execute(name).fetchone()["name"] == "NEW, COACH"

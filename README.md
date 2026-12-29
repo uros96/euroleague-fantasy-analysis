@@ -44,6 +44,9 @@ A note on **Picks**, **Hidden aces** and **Price risers** says when someone's mi
 regular at the same position was out, and whether that regular is back. The page is
 for reading only; once the regular is back, the projection takes off part of those minutes.
 
+**Picks** also lists players whose minutes changed in the first game under a new coach. The coach of
+every game comes from the official box score.
+
 A player who disappears from the injury report counts as returning (doubtful if they were still
 "Out") until the club's next game, and a transfer it mentioned is remembered. **Players and
 injuries** shows who that is; your own choice of status always takes priority.

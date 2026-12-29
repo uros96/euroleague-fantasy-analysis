@@ -7,6 +7,17 @@ Rules for changes:
 3. A change must also be better on rounds that were not used to choose it.
 4. With every change, bump `MODEL_VERSION` in `elf/model.py` and add an entry here.
 
+## New coach, new role: a note on Picks (30 Dec 2026)
+
+- 14 coaching changes in two seasons. Giving less weight to games under the old coach did not help
+  the projections: RMSE 7.66 to 7.71 this season with a weight of 0.4, and 8.39 both ways last season.
+- What does last is a change seen in the coach's first game. Of 26 players who got 8+ more minutes
+  than in the five games before, 77% kept at least half of the gain in the next game, versus 54%
+  after the same jump without a new coach. Of 11 who lost 8+ minutes, 82% stayed down (40-45%).
+- They played 19 and 18 minutes in the next game, projected 15 and 16. Points were above the
+  projection this season (10.5 and 6.7, 9 players) but not last season (7.6 and 8.0, 17 players), so
+  it is a note, not a correction. Check again when there are more changes.
+
 ## Injury reports are kept for every round (30 Dec 2026)
 
 - One report per round, frozen before the first game, with the original label and the turn in which

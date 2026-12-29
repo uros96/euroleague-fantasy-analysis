@@ -109,6 +109,7 @@ class Data:
     moved: dict[str, str] = field(default_factory=dict)  # player -> new club
     details: dict[tuple[int, str], dict] = field(default_factory=dict)  # (game, player)
     confirmed: frozenset[str] = frozenset()  # players the user marked as playing
+    coaches: dict[tuple[int, str], str] = field(default_factory=dict)  # (game, team) -> name
 
     def round_games(self, rnd: int) -> list[Game]:
         """Games of one round, by tip-off time."""
@@ -210,8 +211,11 @@ def load(con: sqlite3.Connection) -> Data:
         if r["status"] and (waiting or r["status"] == "out"):
             statuses.setdefault(p, r["status"])
     details = {(r["game"], r["player"]): dict(r) for r in con.execute("SELECT * FROM details")}
+    coaches = {(r["game"], r["team"]): r["name"]
+               for r in con.execute("SELECT * FROM game_coaches WHERE name!=''")}
     return Data(
         details=details,
+        coaches=coaches,
         games=games,
         teams={r["code"]: r["name"] for r in con.execute("SELECT * FROM teams")},
         team_lines=dict(team_lines),
