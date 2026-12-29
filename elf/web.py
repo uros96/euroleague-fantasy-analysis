@@ -28,6 +28,7 @@ from . import (
     auth,
     backtest,
     builder,
+    calls,
     captain,
     coach,
     impact,
@@ -134,7 +135,8 @@ NAV = (
     ("Market", (("/risers", "Price risers"), ("/aces", "Hidden aces"), ("/prices", "Prices"))),
     ("Clubs", (("/trends", "Trends"), ("/key", "Key players"), ("/defenses", "Defenses"),
                ("/players", "Players and injuries"))),
-    ("Review", (("/report", "Round report"), ("/model", "Model"))),
+    ("Review", (("/report", "Round report"), ("/predictions", "Predictions"),
+                ("/model", "Model"))),
 )
 
 
@@ -301,13 +303,14 @@ def index(request: Request, con: Con) -> Response:
     data, rnd, projections = service.current(con)
     roles, upcoming = impact.new_roles(View(data)), service.trade_round(data)
     ahead = projections  # while a round is in progress, the next decision is about the one after
-    if roles and upcoming and upcoming != rnd:
+    if upcoming and upcoming != rnd:
         ahead = project_round(data, upcoming, params=service.get_params(con))
     return _page(request, "index.html", con, data=data, rnd=rnd, picks=pick(projections),
                  projections=sorted(projections, key=lambda p: -p.expected),
                  games=data.round_games(rnd) if rnd else [], stale=injuries.stale(con),
                  breakouts=risers.breakouts(data, service.trade_round(data)),
                  covers=impact.covers(View(data)), roles=roles, upcoming=upcoming,
+                 starts=[x for x in risers.starts(data, ahead) if x.likely] if upcoming else [],
                  by_player={p.player: p for p in ahead},
                  mine=set(squad.get_squad(con).players),
                  clubs=_clubs(data), turns=sorted({p.turn for p in projections}))
@@ -783,6 +786,19 @@ def save_note(rnd: int, con: Con, text: Annotated[str, Form()] = "") -> Response
         if text.strip():
             con.execute("INSERT INTO notes VALUES (?,?)", (rnd, text.strip()[:5000]))
     return _back(f"/report/{rnd}", "Note saved")
+
+
+@app.get("/predictions")
+def predictions_page(request: Request, con: Con, rnd: int = 0) -> Response:
+    """Every type of prediction, expected versus actual."""
+    results, waiting = calls.graded(con, load(con))
+    rounds = sorted({r.round for r in results})
+    if rnd and rnd not in rounds:
+        raise HTTPException(404, "No graded predictions for this round")
+    part = [r for r in results if not rnd or r.round == rnd]
+    return _page(request, "predictions.html", con, totals=calls.summary(part, waiting),
+                 kinds=calls.KINDS, show=calls.show, rounds=rounds, rnd=rnd,
+                 min_rounds=calls.MIN_ROUNDS)
 
 
 @app.get("/model")

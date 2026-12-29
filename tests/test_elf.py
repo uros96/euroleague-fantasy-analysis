@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from elf import (
     auth,
     builder,
+    calls,
     captain,
     coach,
     impact,
@@ -962,3 +963,59 @@ def test_older_box_does_not_bring_back_the_old_coach(con):
     store_box(con, 121, old)
     name = "SELECT name FROM coaches WHERE team='AAA'"
     assert con.execute(name).fetchone()["name"] == "NEW, COACH"
+
+
+def test_every_prediction_is_saved_before_the_round_and_graded_after(con, monkeypatch):
+    with con:  # AAAG3 has a first good game in round 9
+        con.execute("UPDATE player_lines SET pir=20 WHERE player='AAAG3' AND game IN "
+                    "(SELECT code FROM games WHERE round=9)")
+        con.executemany("INSERT OR REPLACE INTO fantasy (player, price, price_round) "
+                        "VALUES (?,?,?)", [(p, 5.0, 9) for p in load(con).names])
+    for rnd in (11, 12):
+        for i, (a, b) in enumerate(PAIRS[rnd % 3]):
+            add_game(con, 10 * rnd + i, rnd, TEAMS[a], TEAMS[b], played=False)
+    data = load(con)
+    service.snapshot(con, 10, project_round(data, 10))
+    service.snapshot_advice(con)
+    saved = {(r["kind"], r["key"]): json.loads(r["data"])
+             for r in con.execute("SELECT * FROM calls WHERE round=10")}
+    assert ("streak", "AAAG3") in saved and ("price", "AAAG3") in saved
+    before = [tuple(r) for r in con.execute("SELECT * FROM calls ORDER BY kind, key")]
+    calls.save(con, data, 10, "2100-01-01T00:00:00Z", "later")  # the round has started
+    assert before == [tuple(r) for r in con.execute("SELECT * FROM calls ORDER BY kind, key")]
+    assert calls.graded(con, data)[0] == []
+
+    for i, (a, b) in enumerate(PAIRS[1]):
+        add_game(con, 100 + i, 10, TEAMS[a], TEAMS[b], absent=("AAAG3",))
+    results, waiting = calls.graded(con, load(con))
+    got = {(r.kind, r.name): r for r in results}
+    assert got["price", "G3, AAA"].actual == pytest.approx(-0.1)  # did not play
+    assert got["points", "G3, AAA"].actual == 0 and waiting["price3"] > 0
+    assert len([r for r in results if r.kind == "win"]) == 2
+    assert not [r for r in results if r.kind == "streak"]  # needs three games
+    client = TestClient(web.app, base_url="http://localhost")
+    assert "too early" in client.get("/predictions").text
+    assert "Biggest misses" in client.get("/predictions?rnd=10").text
+    assert client.get("/predictions?rnd=3").status_code == 404
+    service.save_reports(con)
+    assert "Player points: n=" in service.review(con)
+
+    for rnd in (11, 12):
+        for i, (a, b) in enumerate(PAIRS[rnd % 3]):
+            add_game(con, 10 * rnd + i, rnd, TEAMS[a], TEAMS[b])
+    with con:
+        con.execute("UPDATE player_lines SET pir=20 WHERE player='AAAG3' AND game>=110")
+    streak = [r for r in calls.graded(con, load(con))[0] if r.kind == "streak"]
+    assert [r.actual for r in streak if r.name == "G3, AAA"] == [1.0]
+
+
+def test_conclusion_needs_enough_rounds_and_a_clear_difference():
+    def total(rounds, actual):
+        group = [calls.Result("minutes", r, "x", 20.0, actual + (i % 3 - 1) + r % 2, True, "")
+                 for r in range(rounds) for i in range(12)]
+        return next(t for t in calls.summary(group) if t.kind == "minutes")
+
+    assert total(3, 10.0).verdict == "too early"
+    assert total(8, 10.0).verdict == "we expect too much"
+    assert total(8, 19.5).verdict == "as expected"
+    assert total(8, 30.0).verdict == "we expect too little"

@@ -61,6 +61,12 @@ game, and shows which of your own are likely to lose value.
 
 ## Tracking and changing the algorithm
 
+Every prediction is written to the database before the round starts (tables `predictions`, `advice` and
+`calls`) and graded after it: points, minutes, ranges, chance of playing, favourites, captain, coach,
+trades, prices, streaks, new roles, stand-ins, missing key players and whole teams. **Predictions** shows
+expected versus actual for each type, with a conclusion only after at least 4 rounds and enough cases.
+A new kind of prediction must be added to `elf/calls.py` too. The Simulation page is not recorded.
+
 When a round finishes, the next refresh permanently writes a report to the database: every pick with
 a verdict (good, solid, bad), hidden aces, missed breakouts and the algorithm version. For a round to
 be graded, the service or `elf run` must run at least once **before** the round and once **after** it.

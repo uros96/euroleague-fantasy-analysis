@@ -8,7 +8,16 @@ import math
 from dataclasses import dataclass
 
 from .captain import spread
-from .model import DNP_DROP, MIN_PRICE, Data, Params, PlayerLine, View, project_round
+from .model import (
+    DNP_DROP,
+    MIN_PRICE,
+    Data,
+    Params,
+    PlayerLine,
+    Projection,
+    View,
+    project_round,
+)
 
 ROUNDS = 3  # how far ahead the price is followed
 MIN_MINUTES = 10.0
@@ -23,6 +32,47 @@ SHOOTER = 9.0  # shots per 30 minutes from which a player "shoots a lot"
 def change(points: float, price: float) -> float:
     """Estimated price change after a round."""
     return (points - 1.1 * price) / 25
+
+
+GOOD_GAME = 10.0  # a first good game: at least this many points...
+JUMP = 5.0  # ...and this much above the earlier average
+ABOVE = 3.0  # a good game within a streak
+LIKELY = 2.0  # projection above the average from which a streak is more likely
+KEEPS_GOING, FADES = 0.43, 0.26  # how often it continued in 2025-27
+
+
+@dataclass
+class Start:
+    """A first good game that may be the beginning of a streak."""
+
+    player: str
+    team: str
+    average: float  # before that game
+    points: float
+    minutes: tuple[float, float]  # average before and in that game
+    proj: Projection
+
+    @property
+    def likely(self) -> bool:
+        """Whether the projection has moved clearly above the earlier average."""
+        return self.proj.expected - self.average >= LIKELY
+
+
+def starts(data: Data, projections: list[Projection]) -> list[Start]:
+    """Players whose latest game was good after an ordinary one, most promising first."""
+    result = []
+    for p in projections:
+        lines = [x for x in data.player_lines[p.player] if x.minutes > 0]
+        if len(lines) < 6 or lines[-1].game != data.team_lines[lines[-1].team][-1].game:
+            continue
+        *earlier, last = lines
+        average = sum(x.fantasy for x in earlier) / len(earlier)
+        before = sum(x.fantasy for x in earlier[:-1]) / (len(earlier) - 1)
+        if last.fantasy < max(GOOD_GAME, average + JUMP) or earlier[-1].fantasy >= before + ABOVE:
+            continue
+        usual = sum(x.minutes for x in earlier) / len(earlier)
+        result.append(Start(p.player, p.team, average, last.fantasy, (usual, last.minutes), p))
+    return sorted(result, key=lambda x: x.average - x.proj.expected)
 
 
 @dataclass

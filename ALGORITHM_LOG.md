@@ -7,6 +7,21 @@ Rules for changes:
 3. A change must also be better on rounds that were not used to choose it.
 4. With every change, bump `MODEL_VERSION` in `elf/model.py` and add an entry here.
 
+## Every prediction is recorded and graded (30 Dec 2026)
+
+- New page Predictions and table `calls`, from round 21. Rule: nothing is predicted without being
+  recorded before the round and compared with the result after it.
+- "May keep going" on Picks: 1127 first good games (10+ points, 5+ above average) in two seasons.
+  About 30% continue (2 of the next 3 games 3+ above average). The only useful sign is a projection
+  2+ points above the earlier average: 41% and 45%, versus 25% and 27%. More minutes, more shots,
+  threes, a new starting place, an absent teammate or the schedule say almost nothing. The limit of 2
+  was chosen on these same seasons, so the grades from round 21 are its first real test.
+- Replay of rounds 8-19, each from data before it: points of the picks 10.4 expected, 10.1 actual;
+  minutes 18.2 and 18.3; 78% within the 80% range; coaches 9.2 and 10.0. To watch: almost certain
+  players appeared in 93% instead of 99% (the replay has no old injury reports) and favourites won
+  57% instead of 67% (120 games, within luck). Prices, trades and teams cannot be replayed, because
+  old prices are not known.
+
 ## New coach, new role: a note on Picks (30 Dec 2026)
 
 - 14 coaching changes in two seasons. Giving less weight to games under the old coach did not help

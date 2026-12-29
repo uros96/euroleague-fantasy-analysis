@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 
-from . import captain, lineup, risers, squad
+from . import calls, captain, lineup, risers, squad
 from .backtest import HIT_MARGIN
 from .coach import actual_points, rank_coaches
 from .db import get_meta, set_meta
@@ -134,6 +134,7 @@ def snapshot_advice(con: sqlite3.Connection) -> None:
     with con:
         con.execute("INSERT OR REPLACE INTO advice VALUES (?,?,?)",
                     (rnd, now_utc(), json.dumps(content)))
+    calls.save(con, data, rnd, now_utc(), MODEL_VERSION, get_params(con))
 
 
 def _grade_advice(con: sqlite3.Connection, data: Data, rnd: int) -> dict | None:
@@ -342,6 +343,8 @@ def review(con: sqlite3.Connection) -> str:
             f"average; MAE model {v['model']:.2f}, L5 {v['l5']:.2f}, L10 {v['l10']:.2f}; "
             f"aces 15+ {v['hidden_hits']}/{v['hidden']}"
         )
+    lines = calls.text(calls.summary(*calls.graded(con, load(con))))
+    out += ["\n# Every type of prediction, expected versus actual", *lines]
     for r in reversed(reports):
         state = "" if r["complete"] else " (incomplete)"
         out.append(f"\n# Round {r['round']}{state}, v{r['version'] or '?'}")

@@ -8,6 +8,7 @@ from .model import Cover, Data, Params, Projection, View, _project_team, turns
 KEY_MINUTES = 18.0  # who counts as a key player
 NEW_COACH_GAMES = 3  # how long a coach counts as new
 ROLE_CHANGE = 8.0  # minutes gained or lost in the coach's first game
+ROLE_LASTS = {True: 0.77, False: 0.82}  # how often it lasted in 2025-27, gained and lost
 
 
 @dataclass

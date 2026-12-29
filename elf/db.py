@@ -74,6 +74,10 @@ CREATE TABLE IF NOT EXISTS price_history (
     round INTEGER, kind TEXT, code TEXT, pos TEXT, price REAL, source TEXT NOT NULL,
     saved TEXT NOT NULL, PRIMARY KEY (round, kind, code)
 );
+CREATE TABLE IF NOT EXISTS calls (
+    round INTEGER, kind TEXT, key TEXT, shown INTEGER NOT NULL, made TEXT NOT NULL,
+    version TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (round, kind, key)
+);
 CREATE TABLE IF NOT EXISTS notes (round INTEGER PRIMARY KEY, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
