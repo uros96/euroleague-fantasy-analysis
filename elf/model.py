@@ -10,7 +10,7 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, field, replace
 
 # Bump on every change to the maths or the pick criteria and note the reason in ALGORITHM_LOG.md.
-MODEL_VERSION = "1.2"
+MODEL_VERSION = "1.3"
 POSITIONS = ("Guard", "Forward", "Center")
 MAX_MINUTES = 30.0  # upper limit for minutes gained through redistribution
 WIN_BONUS = 0.1
@@ -26,6 +26,9 @@ class Params:
 
     minutes_half_life: float = 8.0  # about 10 games in practice; shorter is worse in the backtest
     absence_half_life: float = 3.0  # how quickly teammates take over an absent player's minutes
+    starter_bonus: float = 0.5  # fantasy points for a regular starter
+    bench_penalty: float = 0.5  # and against a player who usually comes off the bench
+    missed_penalty: float = 1.3  # after missing the team's last game
     absence_share: float = 0.25  # share of the absent player's minutes that heirs really get
     rate_half_life: float = 12.0
     rate_prior_minutes: float = 100.0
@@ -94,6 +97,7 @@ class Data:
     prices: dict[str, tuple[float, int]]
     statuses: dict[str, str]
     moved: dict[str, str] = field(default_factory=dict)  # player -> new club
+    details: dict[tuple[int, str], dict] = field(default_factory=dict)  # (game, player)
 
     def round_games(self, rnd: int) -> list[Game]:
         """Games of one round, by tip-off time."""
@@ -176,7 +180,9 @@ def load(con: sqlite3.Connection) -> Data:
     # Manual entry takes priority; "ok" means the player plays regardless of the report.
     statuses = {r["player"]: r["status"] for r in reported}
     statuses |= {r["player"]: r["status"] for r in con.execute("SELECT * FROM status")}
+    details = {(r["game"], r["player"]): dict(r) for r in con.execute("SELECT * FROM details")}
     return Data(
+        details=details,
         games=games,
         teams={r["code"]: r["name"] for r in con.execute("SELECT * FROM teams")},
         team_lines=dict(team_lines),
@@ -276,6 +282,11 @@ class View:
         for p, ls in self.player_lines.items():
             self.rosters[data.moved.get(p, ls[-1].team)].append(p)
         self.pos_rate = self._position_rates()
+        self.lineups: dict[tuple[int, str], list[str]] = defaultdict(list)
+        for p, ls in self.player_lines.items():
+            for x in ls:
+                self.lineups[(x.game, x.team)].append(p)
+        self._weak_boards: set[str] | None = None
         self._factors: dict[tuple[str, str, int, bool], float] = {}
 
     def _position_rates(self) -> dict[str, float]:
@@ -436,6 +447,58 @@ class View:
         ss = sum((v - mean) ** 2 for v in values)
         return math.sqrt((ss + 10 * typical**2) / (max(len(values) - 1, 0) + 10))
 
+    def _role_adjustment(self, player: str, ls: list[PlayerLine], missed: int) -> float:
+        """Small correction for starting role and for coming back after a missed game."""
+        prm = self.params
+        result = -prm.missed_penalty if missed else 0.0
+        starts = [self.data.details[(x.game, player)]["started"] for x in ls
+                  if (x.game, player) in self.data.details]
+        if len(starts) >= 5:
+            share = _mean(starts)
+            if share >= 0.8:
+                result += prm.starter_bonus
+            elif share <= 0.2:
+                result -= prm.bench_penalty
+        return result
+
+    def weak_rebounding(self) -> set[str]:
+        """The five teams whose opponents collect the most rebounds."""
+        if self._weak_boards is None:
+            allowed: dict[str, list[float]] = defaultdict(list)
+            for team, lines in self.team_lines.items():
+                for x in lines:
+                    reb = [self.data.details[(x.game, p)]["reb"]
+                           for p in self.lineups.get((x.game, x.opp), [])
+                           if (x.game, p) in self.data.details]
+                    if reb:
+                        allowed[team].append(sum(reb))
+            top = sorted(allowed, key=lambda t: -_mean(allowed[t]))[:5]
+            self._weak_boards = set(top)
+        return self._weak_boards
+
+    def extra_signals(self, p: "Projection") -> list[tuple[str, str]]:
+        """Signals that are only tracked, they do not change the projection or the picks."""
+        ls = [x for x in self.player_lines[p.player] if x.minutes > 0]
+        rows = [(x, self.data.details.get((x.game, p.player))) for x in ls]
+        rows = [(x, d) for x, d in rows if d]
+        if len(rows) < 5:
+            return []
+        result = []
+        reb30 = 30 * sum(d["reb"] for _, d in rows) / sum(x.minutes for x, _ in rows)
+        if reb30 >= 7 and p.opp in self.weak_rebounding():
+            result.append(("rebounder", f"Rebounder against weak rebounding: {reb30:.1f} per 30"))
+
+        def accuracy(part: list) -> tuple[float, float]:
+            tried = sum(d["fg3a"] for _, d in part)
+            return (sum(d["fg3m"] for _, d in part) / tried if tried else 0.0), tried
+
+        (season, threes), (recent, tried) = accuracy(rows), accuracy(rows[-3:])
+        shots = sum(d["fga"] for _, d in rows)
+        if tried and shots and threes / shots >= 0.5 and recent <= season - 0.10:
+            result.append(("cold3", f"Caution, cold from three: {recent:.0%} in the last 3, "
+                                    f"season {season:.0%}"))
+        return result
+
     def project(self, player: str, game: Game, turn: int, minutes: float) -> Projection:
         """One player's projection for a given game and minutes."""
         d, prm = self.data, self.params
@@ -450,7 +513,9 @@ class View:
         pace = 1 + (self.expected_pace(team, opp) / self.pace(team) - 1) * prm.pace_weight
         rate = self.rate(player)
         win = self.win_probability(team, opp, home)
-        pir = rate * minutes * defense * pace
+        missed = self.missed(player, team)
+        bonus = self._role_adjustment(player, ls, missed)
+        pir = rate * minutes * defense * pace + bonus / (1 + WIN_BONUS * win)
         fantasy = pir * (1 + WIN_BONUS * win)
         sd = self._spread(ls, fantasy)
         recent = [x.minutes for x in ls[-8:]]
@@ -459,7 +524,6 @@ class View:
             math.sqrt(_mean([(m - mean_min) ** 2 for m in recent])) / mean_min if mean_min else 1.0
         )
         base = self.base_minutes(player)
-        missed = self.missed(player, team)
         points = (len(ls) >= 8) + (cv < 0.25) + (mean_min >= 15) - (abs(minutes - base) >= 4)
         points -= 2 * (missed > 0) + 3 * (d.statuses.get(player) in ("doubt", "back"))
         return Projection(
@@ -586,6 +650,9 @@ def _add_signals(view: View, p: Projection, source: dict[str, float]) -> None:
     opp = view.data.teams.get(p.opp, p.opp)
     gained = {q: m for q, m in source.items() if m > 0}
     lost = {q: -m for q, m in source.items() if m < 0}
+    for signal, reason in view.extra_signals(p):
+        p.signals.append(signal)
+        p.reasons.append(reason)
     if p.d_l5 >= 1.10 and p.d_season >= 1.05:
         p.signals.append("matchup")
         p.reasons.append(

@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse,
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import auth, backtest, captain, coach, injuries, lineup, service, squad, trends
+from . import auth, backtest, captain, coach, injuries, lineup, risers, service, squad, trends
 from .db import DEFAULT_PATH, connect, get_meta
 from .model import POSITIONS, STATUSES, View, hidden_aces, load, pick, project_round
 from .sync import sync
@@ -321,6 +321,20 @@ def trends_page(request: Request, con: Con, team: str = "") -> Response:
         hot=hot, cold=cold, mine=my_players, my_coach=mine.coach, coach_names=_coach_names(con),
         coach_rows=trends.coach_matchups(data, records, rnd) if rnd else [],
         past=[] if team else trends.history(data),
+    )
+
+
+@app.get("/risers")
+def price_risers(request: Request, con: Con) -> Response:
+    """Players whose price is likely to rise."""
+    data = load(con)
+    rnd = service.trade_round(data)
+    rows = risers.forecast(data, rnd, service.get_params(con)) if rnd else []
+    mine = set(squad.get_squad(con).players)
+    return _page(
+        request, "risers.html", con, rnd=rnd, live=rnd != data.next_round(), names=data.names,
+        mine=mine, count=max((len(x.points) for x in rows), default=0), top=rows[:20],
+        own=[x for x in rows if x.player in mine],
     )
 
 

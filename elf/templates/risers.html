@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% block title %}Price risers{% endblock %}
+{% macro table(rows, empty) %}<div class="scroll"><table><tr><th>Player<th>Team<th class="r">Price<th class="r">Chance to rise{% for n in range(count) %}<th class="r">Round {{ rnd + n }}<br><small>points / price</small>{% endfor %}<th class="r">Expected change</tr>
+{% for x in rows %}<tr><td>{{ names[x.player] }}{% if x.player in mine %} <b class="good">mine</b>{% endif %}<td>{{ x.team }}<td class="r">{{ "%.1f"|format(x.price) }}<td class="r">{{ "%.0f"|format(100*x.chance) }}%{% for n in range(count) %}<td class="r">{% if n < x.points|length %}{{ "%.0f"|format(x.points[n]) }} / {{ "%+.2f"|format(x.changes[n]) }}{% else %}–{% endif %}{% endfor %}<td class="r {{ 'good' if x.total > 0 else 'bad' }}"><b>{{ "%+.2f"|format(x.total) }}</b></tr>{% else %}<tr><td colspan="{{ 5 + count }}">{{ empty }}</tr>{% endfor %}</table></div>{% endmacro %}
+{% block body %}<h1>Price risers{% if rnd %}, from round {{ rnd }}{% endif %}</h1>
+<p>A price goes up when a player scores more than about 1.1 times the price. This list is about growing the budget, not about the most points.</p>
+<p class="dim">Checked on rounds 11-19: of the 10 players picked by projection before each round, 54% rose and 23% fell, compared with 36% rising among all players.</p>
+{% if live %}<p class="msg">Round {{ rnd - 1 }} is in progress, so these are for the next trade window. Prices will change when it ends; check the list again then.</p>{% endif %}
+<h2>Most likely to rise</h2>{{ table(top, "No prices entered.") }}
+<h2>My players</h2><p class="dim">A negative expected change is a reason to think about selling.</p>{{ table(own, "Enter your lineup on the My team page.") }}
+{% endblock %}

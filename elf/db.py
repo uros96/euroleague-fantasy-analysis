@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS squad (player TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS advice (
     round INTEGER PRIMARY KEY, created TEXT NOT NULL, data TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS details (
+    game INTEGER, player TEXT, started INTEGER NOT NULL, reb REAL, fga REAL, fg3a REAL, fg3m REAL,
+    PRIMARY KEY (game, player)
+);
 CREATE TABLE IF NOT EXISTS lineups (
     round INTEGER, turn INTEGER, source TEXT NOT NULL, saved TEXT NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY (round, turn)

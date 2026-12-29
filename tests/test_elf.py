@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from elf import auth, captain, coach, injuries, lineup, service, squad, trends, web
-from elf.db import DEFAULT_PATH, connect
+from elf import auth, captain, coach, injuries, lineup, risers, service, squad, trends, web
+from elf.db import DEFAULT_PATH, SCHEMA, connect
 from elf.model import (
     MODEL_VERSION,
     Params,
@@ -167,9 +167,9 @@ def test_notify_sends_only_on_change(con, monkeypatch):
 
 def test_web_pages_and_status_form(con):
     client = TestClient(web.app, base_url="http://localhost")  # without "with": no sync loop
-    for path in ("/", "/aces", "/prices", "/prices.csv", "/captain", "/coaches", "/lineup",
-                 "/team", "/defenses", "/players", "/players?team=AAA", "/report", "/model",
-                 "/fantasy.csv"):
+    for path in ("/", "/aces", "/prices", "/prices.csv", "/captain", "/risers", "/coaches",
+                 "/lineup", "/team", "/defenses", "/players", "/players?team=AAA", "/report",
+                 "/model", "/fantasy.csv"):
         assert client.get(path).status_code == 200, path
     form = {"pos": "Center", "status": "out", "price": "7,5", "team": "AAA"}
     evil = client.post("/players/AAAC1", data=form, headers={"Origin": "http://evil.test"})
@@ -187,6 +187,7 @@ def test_spec_reference_factors():
     c.row_factory = sqlite3.Row
     with sqlite3.connect(DEFAULT_PATH) as source:
         source.backup(c)
+    c.executescript(SCHEMA)  # an older database may not have the newest tables
     c.execute("DELETE FROM fantasy")
     data = load(c)
     cut = min(g.utc for g in data.round_games(20))
@@ -549,3 +550,31 @@ def test_trends_show_double_signal_and_coach_records(con):
     client = TestClient(web.app, base_url="http://localhost")
     assert "Both high" in client.get("/trends").text
     assert "What they score" in client.get("/trends?team=BBB").text
+
+
+def test_role_and_missed_game_corrections(con):
+    before = {p.player: p.fantasy for p in project_round(load(con), 10)}
+    with con:
+        for game, player in con.execute("SELECT game, player FROM player_lines").fetchall():
+            con.execute("INSERT INTO details VALUES (?,?,?,5,8,4,1)",
+                        (game, player, int(player.endswith(("G1", "F1", "F2", "C1", "G2")))))
+    after = {p.player: p.fantasy for p in project_round(load(con), 10)}
+    assert after["AAAG1"] - before["AAAG1"] == pytest.approx(Params().starter_bonus)
+    assert before["AAAG3"] - after["AAAG3"] == pytest.approx(Params().bench_penalty)
+    with con:
+        con.execute("DELETE FROM player_lines WHERE player='AAAF3' AND game>=90")
+        con.execute("DELETE FROM details")
+    missed = {p.player: p for p in project_round(load(con), 10)}["AAAF3"]
+    plain = {p.player: p for p in project_round(load(con), 10, params=Params(missed_penalty=0))}
+    assert plain["AAAF3"].fantasy - missed.fantasy == pytest.approx(Params().missed_penalty)
+
+
+def test_price_forecast(con):
+    assert risers.change(15, 5) == pytest.approx(0.38)
+    data = load(con)
+    service.set_fantasy(con, data, "AAAG1", "Guard", 4.0)
+    service.set_fantasy(con, data, "AAAG2", "Guard", 30.0)
+    rows = {x.player: x for x in risers.forecast(load(con), 10)}
+    assert set(rows) == {"AAAG1", "AAAG2"}  # only players with a price
+    assert rows["AAAG1"].total > 0 > rows["AAAG2"].total
+    assert rows["AAAG1"].chance > 0.5 > rows["AAAG2"].chance

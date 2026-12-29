@@ -33,6 +33,9 @@ Picks are saved on every refresh and status change, and frozen once the game sta
 against it, with double signals for the next round. It is for reading only and does not change the
 projections.
 
+**Price risers** lists players whose price is likely to go up over the next two rounds, and shows
+which of your own are likely to lose value.
+
 ## Tracking and changing the algorithm
 
 When a round finishes, the next refresh permanently writes a report to the database: every pick with

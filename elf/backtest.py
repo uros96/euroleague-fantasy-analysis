@@ -87,7 +87,7 @@ def summarize(samples: list[Sample]) -> dict:
     boot = sorted(_mean(rng.choices(diffs, k=len(diffs))) for _ in range(2000)) if diffs else [0.0]
     picked, rest = [s for s in samples if s.picked], [s for s in samples if not s.picked]
     signals = {}
-    for name in ("matchup", "role", "minutes", "pace", "cheap"):
+    for name in ("matchup", "role", "minutes", "pace", "cheap", "rebounder", "cold3"):
         group = [s for s in samples if name in s.proj.signals]
         if group:
             signals[name] = {

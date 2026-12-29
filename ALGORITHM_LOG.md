@@ -7,6 +7,18 @@ Rules for changes:
 3. A change must also be better on rounds that were not used to choose it.
 4. With every change, bump `MODEL_VERSION` in `elf/model.py` and add an entry here.
 
+## v1.3 (29 Dec 2026, from round 21)
+
+- Small corrections in fantasy points: regular starter (started 80%+ of games) +0.5, usual bench
+  player (20% or less) -0.5, missed the team's last game -1.3. Found by testing 30 signals against
+  the projection on rounds 8-19.
+- Tracked only, no effect on projections or picks: "rebounder" (7+ rebounds per 30 against one of the
+  five weakest rebounding teams, +2.1 points on 79 cases) and "cold3" (mostly shoots threes, last 3
+  games 10+ points below own season, -1.1 on 192 cases). With 30 tests some will look good by chance.
+- No effect: streaks, last result, rest, road trips, foul trouble, shot volume trends.
+- Price risers page. Price change is about (points - 1.1 * price) / 25: on real prices for rounds
+  11-19 the error was within 0.1 in 81% of cases and the direction right in 98%.
+
 ## v1.2 (29 Dec 2026, before round 20)
 
 - Fantasy positions instead of API positions (they also change the defense factors) and real prices,

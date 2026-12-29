@@ -69,6 +69,7 @@ def store_box(con: sqlite3.Connection, code: int, box: dict[str, Any]) -> None:
             raise ValueError(f"game {code}, {team}: players {pts:g}, score {score}")
     with con:
         con.execute("DELETE FROM player_lines WHERE game=?", (code,))
+        con.execute("DELETE FROM details WHERE game=?", (code,))
         for side, team, opp, _ in sides:
             t = box[side]["total"]
             con.execute(
@@ -94,6 +95,13 @@ def store_box(con: sqlite3.Connection, code: int, box: dict[str, Any]) -> None:
                     (code, person["code"], team, s["timePlayed"] or 0, s["valuation"] or 0,
                      s["points"] or 0),
                 )
+                if "startFive" in s:
+                    con.execute(
+                        "INSERT INTO details VALUES (?,?,?,?,?,?,?)",
+                        (code, person["code"], int(bool(s["startFive"])),
+                         s.get("totalRebounds") or 0, s.get("fieldGoalsAttemptedTotal") or 0,
+                         s.get("fieldGoalsAttempted3") or 0, s.get("fieldGoalsMade3") or 0),
+                    )
 
 
 def sync(con: sqlite3.Connection) -> SyncResult:
@@ -113,6 +121,7 @@ def sync(con: sqlite3.Connection) -> SyncResult:
                 "SELECT code FROM games WHERE played=1 AND "
                 "(utc > ? OR code NOT IN (SELECT game FROM team_lines) "
                 # Database without coach names: repeat the last played round.
+                "OR code NOT IN (SELECT game FROM details) "
                 "OR (round = (SELECT MAX(round) FROM games WHERE played=1) "
                 "AND home NOT IN (SELECT team FROM coaches))) ORDER BY utc",
                 (recent,),

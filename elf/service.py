@@ -241,7 +241,7 @@ def report(con: sqlite3.Connection, data: Data, rnd: int) -> dict:
         accuracy[key] = sum(errors) / len(errors) if errors else 0.0
     model = con.execute("SELECT * FROM round_model WHERE round=?", (rnd,)).fetchone()
     signals = {}
-    for name in ("matchup", "role", "minutes", "pace", "cheap"):
+    for name in ("matchup", "role", "minutes", "pace", "cheap", "rebounder", "cold3"):
         group = [i for i in pool if name in i["p"].signals and i["minutes"]]
         if group:
             signals[name] = (sum(i["hit"] for i in group), len(group),
