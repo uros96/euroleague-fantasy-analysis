@@ -1,0 +1,14 @@
+{% macro turn(t) %}{% if t %}<span class="turn t{{ t }}">T{{ t }}</span>{% endif %}{% endmacro %}
+{% macro filters(target, clubs, turns, afford=False, sort=False) %}<div class="filters" data-filters="{{ target }}" role="search">
+<input type="search" name="q" placeholder="Search by name" aria-label="Search by name" autocomplete="off">
+<select name="club" aria-label="Club"><option value="">All clubs</option>{% for code, name in clubs %}<option value="{{ code }}">{{ name }}</option>{% endfor %}</select>
+<div class="seg" data-key="pos" role="group" aria-label="Position"><button type="button" value="" aria-pressed="true">All</button>{% for p in POSITIONS %}<button type="button" value="{{ p }}" aria-pressed="false">{{ p }}s</button>{% endfor %}</div>
+<div class="seg" data-key="turn" role="group" aria-label="Turn"><button type="button" value="" aria-pressed="true">Any turn</button>{% for t in turns %}<button type="button" value="{{ t }}" aria-pressed="false">T{{ t }}</button>{% endfor %}</div>
+{% if sort %}<select name="sort" aria-label="Sort by"><option value="points">Most points</option><option value="value">Most points per credit</option><option value="avg">Best average</option><option value="price">Most expensive</option></select>{% endif %}
+{% if afford %}<label class="check"><input type="checkbox" name="afford"> Only what I can afford</label>{% endif %}
+<small class="dim" data-count role="status"></small></div>{% endmacro %}
+{% macro attrs(m) %}data-code="{{ m.code }}" data-name="{{ m.name }}" data-last="{{ m.last }}" data-team="{{ m.team }}" data-pos="{{ m.pos }}" data-turn="{{ m.turn or '' }}" data-game="{{ m.game }}" data-points="{{ "%.1f"|format(m.points) }}" data-avg="{{ "%.1f"|format(m.average) }}" data-price="{{ "%.1f"|format(m.price) if m.price is not none }}"{% endmacro %}
+{% macro market(rows) %}{% set buttons = caller %}<div class="scroll market" id="market"><table><thead><tr><th>Player<th>Turn<th class="r">Points<th class="r">Average<th class="r">Price<th></tr></thead><tbody>
+{% for m in rows %}<tr {{ attrs(m) }}><td><b>{{ m.name }}</b><br><small class="dim">{{ m.pos }}, {{ m.game or m.team }}</small>{% if m.status %} <small class="bad">{{ m.status }}</small>{% endif %}<td>{{ turn(m.turn) }}<td class="r"><b>{{ "%.1f"|format(m.points) }}</b><td class="r">{{ "%.1f"|format(m.average) }}<td class="r">{{ "%.1f"|format(m.price) if m.price is not none else "–" }}<td class="r">{{ buttons(m) }}</tr>
+{% endfor %}</tbody></table></div>{% endmacro %}
+{% macro inside(m) %}<span>{{ turn(m.turn) }}</span><b title="{{ m.name }}">{{ m.last }}</b><small>{{ m.game or m.team }}</small><span class="foot"><span>{{ "%.0f"|format(m.points) }} pts</span><span>{{ "%.1f cr"|format(m.price) if m.price is not none else "no price" }}</span></span>{% endmacro %}

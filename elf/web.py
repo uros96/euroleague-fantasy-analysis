@@ -6,7 +6,9 @@ import io
 import json
 import logging
 import os
+import re
 import sqlite3
+from collections import Counter
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -16,14 +18,39 @@ from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import auth, backtest, captain, coach, injuries, lineup, risers, service, squad, trends
+from . import (
+    auth,
+    backtest,
+    builder,
+    captain,
+    coach,
+    injuries,
+    lineup,
+    risers,
+    service,
+    simulate,
+    squad,
+    trends,
+)
 from .db import DEFAULT_PATH, connect, get_meta
-from .model import POSITIONS, STATUSES, View, hidden_aces, load, pick, project_round
+from .model import (
+    POSITIONS,
+    STATUSES,
+    Data,
+    Projection,
+    View,
+    hidden_aces,
+    load,
+    pick,
+    project_round,
+    turns,
+)
 from .sync import sync
 
 log = logging.getLogger(__name__)
@@ -90,13 +117,31 @@ PUBLIC_HOST = os.environ.get("ELF_HOST", "")
 app.add_middleware(
     TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", *filter(None, [PUBLIC_HOST])]
 )
-templates = Jinja2Templates(Path(__file__).parent / "templates")
+HERE = Path(__file__).parent
+templates = Jinja2Templates(HERE / "templates")
+app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+WILDCARD = 11  # trades without a limit: ten players and the coach
+TRADES = (1, 2, 3, 4, WILDCARD)
+MAX_BUDGET = 300
+# Main sections of the menu; the first page of each opens when the section is clicked.
+NAV = (
+    ("Round", (("/", "Picks"), ("/lineup", "Lineup"), ("/captain", "Captain"),
+               ("/coaches", "Coaches"))),
+    ("My team", (("/team", "Team"), ("/trades", "Trades"), ("/build", "Ideal team"),
+                 ("/simulate", "Simulation"))),
+    ("Market", (("/risers", "Price risers"), ("/aces", "Hidden aces"), ("/prices", "Prices"))),
+    ("Clubs", (("/trends", "Trends"), ("/defenses", "Defenses"),
+               ("/players", "Players and injuries"))),
+    ("Review", (("/report", "Round report"), ("/model", "Model"))),
+)
 
 
 @app.middleware("http")
 async def require_login(request: Request, call_next):  # noqa: ANN001, ANN201
     """Without a valid session only the login is available."""
-    if auth.password() and request.url.path not in ("/login", "/health"):
+    if auth.password() and not (
+        request.url.path in ("/login", "/health") or request.url.path.startswith("/static/")
+    ):
         con = connect()
         try:
             ok = auth.valid_session(con, request.cookies.get(auth.COOKIE, ""))
@@ -129,8 +174,18 @@ def local_time(utc: str) -> str:
     )
 
 
-templates.env.filters["local"] = local_time
-templates.env.globals.update(STATUSES=STATUSES, POSITIONS=POSITIONS)
+def person(name: str) -> str:
+    """Name as people write it: ``SMITH JR, JOHN`` becomes ``John Smith Jr``; TJ stays TJ."""
+    last, _, first = name.partition(", ")
+    text = re.sub(r"\bMc([a-z])", lambda m: "Mc" + m[1].upper(), f"{first} {last}".strip().title())
+    return re.sub(r"^[B-DF-HJ-NP-TV-Z][b-df-hj-np-tv-z]\b", lambda m: m[0].upper(), text)
+
+
+templates.env.filters.update(local=local_time, person=person)
+templates.env.globals.update(
+    STATUSES=STATUSES, POSITIONS=POSITIONS, NAV=NAV,
+    static_version=int(max(f.stat().st_mtime for f in (HERE / "static").iterdir())),
+)
 
 
 def db() -> Iterator[sqlite3.Connection]:
@@ -245,7 +300,8 @@ def index(request: Request, con: Con) -> Response:
     return _page(request, "index.html", con, data=data, rnd=rnd, picks=pick(projections),
                  projections=sorted(projections, key=lambda p: -p.fantasy),
                  games=data.round_games(rnd) if rnd else [], stale=injuries.stale(con),
-                 breakouts=risers.breakouts(data, service.trade_round(data)))
+                 breakouts=risers.breakouts(data, service.trade_round(data)),
+                 clubs=_clubs(data), turns=sorted({p.turn for p in projections}))
 
 
 @app.get("/aces")
@@ -312,7 +368,7 @@ def trends_page(request: Request, con: Con, team: str = "") -> Response:
     my_players: dict[tuple[str, str], list[str]] = {}
     for p in mine.players:
         club = data.moved.get(p, data.player_lines[p][-1].team)
-        my_players.setdefault((club, data.pos[p]), []).append(data.names[p])
+        my_players.setdefault((club, data.pos[p]), []).append(person(data.names[p]))
     team = team if team in cells["attack"] else ""
     return _page(
         request, "trends.html", con, team=team, rnd=rnd, names=data.teams, cells=cells,
@@ -373,25 +429,143 @@ def save_lineup(
     return _back("/lineup", "Lineup saved")
 
 
+def _club(data: Data, player: str) -> str:
+    return data.moved.get(player, data.player_lines[player][-1].team)
+
+
+def _clubs(data: Data) -> list[tuple[str, str]]:
+    return sorted(data.teams.items(), key=lambda x: x[1])
+
+
+def _market(data: Data, rnd: int | None, projections: list[Projection]) -> list[dict]:
+    """Every player with a price, game and projection, best projection first."""
+    games = data.round_games(rnd) if rnd else []
+    order, by = turns(games), {p.player: p for p in projections}
+    game = {g.home: (f"{g.home} vs {g.road}", order[g.local_date]) for g in games}
+    game |= {g.road: (f"{g.road} at {g.home}", order[g.local_date]) for g in games}
+    rows = []
+    for code, lines in data.player_lines.items():
+        club, proj = _club(data, code), by.get(code)
+        text, turn = game.get(club, ("", None))
+        played = [x.fantasy for x in lines if x.minutes > 0]
+        status = data.statuses.get(code, "")
+        rows.append({
+            "code": code, "name": person(data.names[code]), "team": club, "pos": data.pos[code],
+            "last": person(data.names[code].partition(", ")[0]), "game": text, "turn": turn,
+            "points": proj.fantasy if proj else 0.0, "price": data.price(code),
+            "average": sum(played) / len(played) if played else 0.0,
+            "status": STATUSES.get(status, "") or ("" if proj else "not playing"),
+        })
+    return sorted(rows, key=lambda r: (-r["points"], r["name"]))
+
+
+def _market_page(data: Data, rnd: int | None, rows: list[dict]) -> dict:
+    return {"rnd": rnd, "live": rnd != data.next_round(), "market": rows, "clubs": _clubs(data),
+            "turns": sorted({r["turn"] for r in rows if r["turn"]}),
+            "by": {r["code"]: r for r in rows}}
+
+
 @app.get("/team")
-def my_squad(request: Request, con: Con, trades: int = 4) -> Response:
-    """My team and suggested trades."""
+def my_squad(request: Request, con: Con) -> Response:
+    """My team on the court and all players to choose from."""
     data = load(con)
-    rnd, limit = service.trade_round(data), trades if trades in (1, 2, 3, 4, 11) else 4
-    mine = squad.get_squad(con)
-    club = {p: data.moved.get(p, ls[-1].team) for p, ls in data.player_lines.items()}
-    choices = {
-        pos: sorted(((p, f"{data.names[p]} ({club[p]})") for p in club if data.pos[p] == pos),
-                    key=lambda x: x[1])
-        for pos in POSITIONS
-    }
-    chosen = {pos: [p for p in mine.players if data.pos.get(p) == pos] for pos in POSITIONS}
-    plan = squad.plan(con, data, rnd, limit, service.get_params(con)) if rnd else None
-    return _page(request, "squad.html", con, data=data, rnd=rnd, live=rnd != data.next_round(),
-                 limit=limit, plan=plan, squad=mine, slots=squad.SLOTS, choices=choices,
-                 captain=service.captain_text(
-                     data, service.captain_plans(con, data, rnd)["mine"]) if rnd else "",
-                 chosen=chosen, teams=data.teams, coach_names=_coach_names(con))
+    rnd, mine = service.trade_round(data), squad.get_squad(con)
+    rows = _market(data, rnd, project_round(data, rnd, params=service.get_params(con))
+                   if rnd else [])
+    mine.players = [p for p in mine.players if p in data.player_lines]
+    return _page(request, "squad.html", con, **_market_page(data, rnd, rows), squad=mine,
+                 slots=squad.SLOTS, teams=data.teams, coach_names=_coach_names(con),
+                 coach_prices=squad.coach_prices(con))
+
+
+@app.get("/trades")
+def trades_page(request: Request, con: Con, trades: int = 4) -> Response:
+    """Suggested trades for the next round."""
+    data, params = load(con), service.get_params(con)
+    rnd, limit = service.trade_round(data), trades if trades in TRADES else 4
+    plan = None
+    if rnd:
+        plan = (builder.wildcard(con, data, rnd, params) if limit == WILDCARD
+                else squad.plan(con, data, rnd, limit, params))
+    rows = _market(data, rnd, project_round(data, rnd, params=params) if rnd else [])
+    return _page(request, "trades.html", con, **_market_page(data, rnd, rows), data=data,
+                 limit=limit, plan=plan, squad=squad.get_squad(con), teams=data.teams,
+                 coach_names=_coach_names(con), worth=builder.squad_worth(con, data))
+
+
+@app.get("/build")
+def ideal_team(request: Request, con: Con, budget: str = "", rounds: int = 1) -> Response:
+    """The best team for a budget, built from zero."""
+    data, params = load(con), service.get_params(con)
+    rnd, worth, mine = service.trade_round(data), builder.squad_worth(con, data), None
+    amount, rounds, team, problem = worth or 100.0, 3 if rounds == 3 else 1, None, ""
+    players, chief, own = [], {}, squad.get_squad(con)
+    try:
+        amount = float(budget.replace(",", ".")) if budget.strip() else amount
+        if not 0 < amount <= MAX_BUDGET:
+            raise ValueError
+    except ValueError:
+        amount, problem = worth or 100.0, f"Enter a budget between 1 and {MAX_BUDGET} credits."
+    if not rnd:
+        problem = "There is no upcoming round to build a team for."
+    if not problem:
+        team, values = builder.ideal(con, data, rnd, amount, rounds, params)
+        if not team:
+            problem = ("No full team fits this budget. Raise it, or enter more prices on the "
+                       "Prices page.")
+    if team:
+        rows = {r["code"]: r for r in _market(data, rnd, list(values.now.values()))}
+        entries = [lineup.entry(p, data.pos[p], values.now[p].turn, values.now[p])
+                   for p in team.players]
+        best = lineup.recommend(entries, min(e.turn for e in entries)).lineup
+        roles = dict.fromkeys(best.field, "Starter") | {best.sixth: "Sixth man",
+                                                        best.captain: "Captain"}
+        order = ["Captain", "Starter", "Sixth man", "Bench"]
+        players = sorted(({**rows[p], "role": roles.get(p, "Bench")} for p in team.players),
+                         key=lambda m: (order.index(m["role"]), -m["points"]))
+        c = next(c for c in coach.rank_coaches(data, rnd) if c.team == team.coach)
+        name = _coach_names(con).get(c.team) or data.teams[c.team]
+        chief = {"team": c.team, "name": person(name),
+                 "game": f"{c.team} {'vs' if c.home else 'at'} {c.opp}", "turn": c.turn,
+                 "points": c.expected, "price": squad.coach_prices(con)[c.team]}
+        if own.coach and Counter(data.pos.get(p) for p in own.players) == Counter(squad.SLOTS):
+            mine = values.team(data, frozenset(own.players), own.coach)
+    return _page(request, "build.html", con, rnd=rnd, live=rnd != data.next_round(),
+                 budget=amount, rounds=rounds, team=team,
+                 players=players, coach=chief, problem=problem, worth=worth, mine=mine,
+                 owned=set(own.players), my_coach=own.coach)
+
+
+@app.get("/simulate")
+def simulation(
+    request: Request, con: Con, out: Annotated[list[str] | None, Query()] = None,
+    a: Annotated[list[str] | None, Query()] = None, b: Annotated[list[str] | None, Query()] = None,
+) -> Response:
+    """Compare two versions of my team over many simulated rounds."""
+    data, own = load(con), squad.get_squad(con)
+    rnd, state = service.trade_round(data), {"out": out or [], "a": a or out or [], "b": b or []}
+    if any(p not in data.player_lines for ps in state.values() for p in ps):
+        raise HTTPException(400, "Unknown player")
+    projections = project_round(data, rnd, params=service.get_params(con)) if rnd else []
+    rows = _market(data, rnd, projections)
+    ready = rnd and Counter(data.pos.get(p) for p in own.players) == Counter(squad.SLOTS)
+    result, problem, credits = None, "", {}
+    if ready and state["out"]:
+        staying = [p for p in own.players if p not in state["out"]]
+        expected = {c.team: c.expected for c in coach.rank_coaches(data, rnd)}.get(own.coach, 0.0)
+        try:
+            result = simulate.compare(staying + state["a"], staying + state["b"], data.pos,
+                                      projections, expected, expected)
+        except ValueError as exc:
+            problem = str(exc)
+        for side in ("a", "b"):
+            prices = [data.price(p) for p in state["out"] + state[side]]
+            n = len(state["out"])
+            credits[side] = None if None in prices else (
+                round(own.bank + sum(prices[:n]) - sum(prices[n:]), 1))
+    return _page(request, "simulate.html", con, **_market_page(data, rnd, rows), squad=own,
+                 ready=ready, state=state, result=result, problem=problem, credits=credits,
+                 runs=simulate.RUNS)
 
 
 @app.post("/team")
@@ -415,7 +589,7 @@ def save_my_squad(
 @app.post("/price/{kind}/{code}")
 def save_price(
     kind: str, code: str, con: Con, price: Annotated[str, Form()] = "",
-    back: Annotated[str, Form()] = "/team",
+    back: Annotated[str, Form()] = "/trades",
 ) -> Response:
     """Save a player or coach price; an empty field deletes it."""
     data = load(con)
@@ -423,8 +597,8 @@ def save_price(
         ("player", True, False), ("coach", False, True)
     ):
         raise HTTPException(400, "Invalid input")
-    allowed = ("/coaches", *(f"/team?trades={n}" for n in (1, 2, 3, 4, 11)))
-    target = back if back in allowed else "/team"
+    allowed = ("/coaches", *(f"/trades?trades={n}" for n in TRADES))
+    target = back if back in allowed else "/trades"
     try:
         value = float(price.replace(",", ".")) if price.strip() else None
         if value is not None and not 0 < value < 100:

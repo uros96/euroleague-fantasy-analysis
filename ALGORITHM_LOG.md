@@ -7,6 +7,17 @@ Rules for changes:
 3. A change must also be better on rounds that were not used to choose it.
 4. With every change, bump `MODEL_VERSION` in `elf/model.py` and add an entry here.
 
+## Tools built on v1.4 (29 Dec 2026), projections unchanged
+
+- Ideal team: the search was compared with the exact solution for budgets 60 to 120 and was at most
+  0.7 points worse. In rounds 6-19, with reconstructed prices and 110 credits, the built teams scored
+  148 points on average (159 expected), versus 101 for random teams of similar cost. The lineup was
+  fixed before the round and current coach prices were used.
+- Simulation: checked on 56,000 random pairs against pairs in rounds 6-19. When it gave one pair 67%,
+  that pair scored more in 66% of cases; the other levels are within 2 points as well.
+- Tried and rejected: a bonus for forwards when a center is out. They scored +0.2 (±1.5) above the
+  projection this season and +0.4 (±1.2) last season, which is indistinguishable from zero.
+
 ## v1.4 (29 Dec 2026, from round 21)
 
 Reviewed on last season too (2025-26, rounds 6-38, 6,204 player games the model had never seen; 129

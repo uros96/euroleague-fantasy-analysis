@@ -17,11 +17,16 @@ database for the first time takes about half a minute.
 
 ## Before every round
 
-1. On **Players & injuries** check the report and correct what is wrong (your entry takes priority).
+1. On **Players and injuries** check the report and correct what is wrong (your entry takes priority).
 2. On **Picks** see the suggestions by turn. Doubtful players show both variants.
 3. **Hidden aces** lists players averaging up to 15 minutes with a high PIR per minute.
-4. On **My team** enter your lineup, coach, remaining credits and prices. You get a verdict on every
-   player and the best package of trades (players and coach together). Compare coaches on **Coaches**.
+4. On **Team** put your ten players on the court: search by name, or filter by club, position, turn
+   and what you can afford. Credits left follow every change. Choose the coach there too.
+   - **Trades** suggests the best package for the trades you have (1 to 4, or a wildcard), players and
+     coach together, and shows what each extra trade adds. "I made these trades" saves the new team.
+   - **Ideal team** builds the best team from zero for any budget.
+   - **Simulation** plays the round 1500 times with two versions of your team, for example when you
+     cannot decide between two pairs of players.
 5. **Captain** gives a plan by turn: who starts, and below how many points to switch to another.
 6. Between turns open **Lineup**: who to bring on, who goes to the bench and whether to change the
    captain. If your real lineup differs from the advice, enter it there.

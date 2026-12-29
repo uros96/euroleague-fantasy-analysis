@@ -1,0 +1,17 @@
+{% extends "base.html" %}{% import "_ui.html" as ui with context %}{% block title %}Simulation{% endblock %}
+{% macro names(list) %}{% for p in list %}{{ by[p].name }}{{ " and " if loop.revindex == 2 else ", " if not loop.last }}{% endfor %}{% endmacro %}
+{% macro option(letter, o, chosen, credits, share) %}<article class="card {{ "ahead" if share >= 0.55 }}"><div class="top"><div><h3>Option {{ letter }}</h3><p style="margin:4px 0">{{ names(chosen) }}</p></div><div><div class="num">{{ "%.0f"|format(o.mean) }}</div><small class="dim">points on average</small></div></div>
+<p>Better in <b>{{ "%.0f"|format(100 * share) }}%</b> of rounds. One round in ten ends below {{ "%.0f"|format(o.low) }}, one in ten above {{ "%.0f"|format(o.high) }}.</p>
+<p>Captain at the start: {{ by[o.lineup.captain].name }}.{% if credits is not none %} Credits left: <b class="{{ "bad" if credits < 0 }}">{{ "%.1f"|format(credits) }}</b>{{ ". Not enough credits" if credits < 0 }}.{% endif %}</p></article>{% endmacro %}
+{% block body %}<h1>Simulation{% if rnd %} of round {{ rnd }}{% endif %}</h1>
+{% if not ready %}<p>Save a full team on <a href="/team">My team</a> first, then compare two versions of it here.</p>{% else %}
+{% if problem %}<p class="msg">{{ problem|capitalize }}.</p>{% endif %}
+{% if result %}<h2>{% if result.gain|abs < 1 %}No real difference{% else %}Option {{ "B" if result.gain > 0 else "A" }} brings {{ "%.0f"|format(result.gain|abs) }} {{ "point" if result.gain|abs < 1.5 else "points" }} more on average{% endif %}</h2>
+<div class="versus">{{ option("A", result.a, state.a, credits.a, result.a_wins) }}{{ option("B", result.b, state.b, credits.b, result.b_wins) }}</div>
+<p class="dim">The round was played {{ runs }} times with the whole team, the coach and changes between turns. In 8 of 10 rounds option B ends between {{ "%+.0f"|format(result.low) }} and {{ "%+.0f"|format(result.high) }} points compared with option A.</p>{% endif %}
+<div id="simulation" data-state='{{ state|tojson }}'>
+<h2>Who might leave?</h2><p class="dim">Choose one or more of your players. Option A keeps them unless you change it.</p>
+<div class="court" style="max-width:640px">{% for pos in POSITIONS|reverse %}<section><h3>{{ pos }}s</h3><div class="line">{% for p in squad.players if by[p].pos == pos %}<button type="button" class="tile" value="{{ p }}" aria-pressed="false">{{ ui.inside(by[p]) }}</button>{% endfor %}</div></section>{% endfor %}</div>
+<h2>Who comes in?</h2><div class="split"><form><div class="versus">{% for k in ("a", "b") %}<div class="card"><h3>Option {{ k|upper }}</h3><div id="list-{{ k }}"></div><p class="dim" id="need-{{ k }}" role="status"></p><button type="button" data-keep="{{ k }}" id="keep-{{ k }}">Keep current players</button></div>{% endfor %}</div><div id="fields"></div><div class="save"><button class="main" id="run">Run simulation</button></div></form>
+<section aria-label="Players">{{ ui.filters("market", clubs, turns, sort=True) }}
+{% call(m) ui.market(market) %}<button type="button" data-side="a" aria-label="Add {{ m.name }} to option A">A</button> <button type="button" data-side="b" aria-label="Add {{ m.name }} to option B">B</button>{% endcall %}</section></div></div>{% endif %}{% endblock %}

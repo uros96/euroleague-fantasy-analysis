@@ -1,13 +1,30 @@
 """Tests on a made-up league, plus a check against the SPEC when a real database exists."""
 
 import json
+import random
 import sqlite3
+from collections import Counter
+from dataclasses import replace
+from itertools import combinations, product
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from elf import auth, captain, coach, injuries, lineup, risers, service, squad, trends, web
+from elf import (
+    auth,
+    builder,
+    captain,
+    coach,
+    injuries,
+    lineup,
+    risers,
+    service,
+    simulate,
+    squad,
+    trends,
+    web,
+)
 from elf.db import DEFAULT_PATH, SCHEMA, connect, set_meta
 from elf.model import (
     MODEL_VERSION,
@@ -651,3 +668,84 @@ def test_fixture_verdicts():
     assert verdict(False, 0.2, 1.2) == "hard"  # a likely heavy defeat outweighs a soft position
     assert verdict(False, 0.5, 0.9) == "hard" and verdict(True, 0.5, 0.9) == "neutral"
     assert verdict(True, 0.4, 1.1) == "good" and verdict(False, 0.4, 1.1) == "neutral"
+
+
+def exact_best(pools, budget):
+    """Best team by trying every combination; only for very small pools."""
+    groups = [list(combinations(pools[pos], n))
+              for pos, n in (*squad.SLOTS.items(), (builder.COACH, 1))]
+    teams = (tuple(x for part in parts for x in part) for parts in product(*groups))
+    return max(builder._lineup(t, 0) for t in teams if sum(x.price for x in t) <= budget)
+
+
+@pytest.mark.parametrize("budget", [52, 60, 75, 200])
+def test_ideal_team_matches_the_exact_solution(budget):
+    rng = random.Random(budget)
+    pools = {}
+    for pos, n in (("Guard", 7), ("Forward", 7), ("Center", 4), (builder.COACH, 3)):
+        pools[pos] = []
+        for i in range(n):
+            value, price = rng.uniform(4, 22), rng.randint(40, 160) / 10
+            pools[pos].append(builder._Item(f"{pos}{i}", pos, round(10 * price), value, (value,),
+                                            "" if pos == builder.COACH else f"club{i % 4}"))
+    cheapest = sum(x.price for pos, n in (*squad.SLOTS.items(), (builder.COACH, 1))
+                   for x in sorted(pools[pos], key=lambda x: x.price)[:n])
+    team = builder._search(pools, 10 * budget)
+    if cheapest > 10 * budget:
+        assert team is None
+        return
+    assert sum(x.price for x in team) <= 10 * budget
+    # The search is not guaranteed to be perfect, but must stay within 1%.
+    assert builder._lineup(team, 0) >= 0.99 * exact_best(pools, 10 * budget)
+
+
+def test_ideal_team_and_wildcard(con, team):
+    data = load(con)
+    built, _ = builder.ideal(con, data, 10, 200.0)
+    assert Counter(data.pos[p] for p in built.players) == Counter(squad.SLOTS)
+    assert max(Counter(p[:3] for p in built.players).values()) <= squad.MAX_SAME_CLUB
+    assert builder.ideal(con, data, 10, 5.0)[0] is None
+    wild, four = builder.wildcard(con, data, 10), squad.plan(con, data, 10)
+    assert wild.bank_after >= 0 and wild.gain >= four.gain - 0.5
+    assert set(four.players) - set(team) == {s.into for s in four.swaps if s.pos != "Coach"}
+    client = TestClient(web.app, base_url="http://localhost")
+    assert "expected points" in client.get("/build?budget=200").text
+    assert "No full team fits" in client.get("/build?budget=5").text
+    assert "Enter a budget" in client.get("/build?budget=abc").text
+    assert client.get("/trades?trades=11").status_code == 200
+    applied = {"player": four.players, "coach": four.coach, "bank": str(four.bank_after)}
+    assert "Team saved" in client.post("/team", data=applied).text
+    assert sorted(squad.get_squad(con).players) == four.players
+
+
+def test_simulation_compares_two_versions(con, team):
+    data = load(con)
+    projections = project_round(data, 10)
+    same = simulate.compare(team, team, data.pos, projections, runs=50)
+    assert same.gain == 0 and same.a_wins == same.b_wins == 0
+    by = {p.player: p for p in projections}
+    guards = [p for p in by if data.pos[p] == "Guard" and p not in team]
+    worst = min((p for p in team if data.pos[p] == "Guard"), key=lambda p: by[p].fantasy)
+    better = replace(by[guards[0]], fantasy=60.0, ceiling=65.0)
+    swapped = [guards[0] if p == worst else p for p in team]
+    r = simulate.compare(team, swapped, data.pos, [p for p in projections
+                                                   if p.player != better.player] + [better],
+                         runs=100)
+    assert r.gain > 20 and r.b_wins > 0.95
+    with pytest.raises(ValueError, match="needs 4 guards"):
+        simulate.compare(team, [*team[:-1], guards[0]], data.pos, projections, runs=10)
+    client = TestClient(web.app, base_url="http://localhost")
+    assert "on average" in client.get(f"/simulate?out={worst}&b={guards[0]}").text
+    center = next(p for p in team if data.pos[p] == "Center")
+    assert "needs 4 guards" in client.get(f"/simulate?out={center}&b={guards[0]}").text
+    assert client.get("/simulate?out=nobody").status_code == 400
+
+
+def test_team_page_lists_players_with_filter_data(con, team):
+    client = TestClient(web.app, base_url="http://localhost")
+    page = client.get("/team").text
+    assert page.count("<tr data-code=") == len(load(con).player_lines)
+    assert 'data-turn="1"' in page and 'data-pos="Center"' in page
+    assert client.get("/static/elf.js").status_code == 200
+    assert web.person("MCCOLLUM JR, ERRICK") == "Errick McCollum Jr"
+    assert web.person("SHORTS, TJ") == "TJ Shorts"
