@@ -578,3 +578,14 @@ def test_price_forecast(con):
     assert set(rows) == {"AAAG1", "AAAG2"}  # only players with a price
     assert rows["AAAG1"].total > 0 > rows["AAAG2"].total
     assert rows["AAAG1"].chance > 0.5 > rows["AAAG2"].chance
+
+
+def test_price_drops_when_sitting_out_and_stops_at_the_floor(con):
+    data = load(con)
+    service.set_fantasy(con, data, "AAAG1", "Guard", 10.0)
+    service.set_fantasy(con, data, "AAAG2", "Guard", 4.0)
+    with con:
+        con.execute("UPDATE fantasy SET price_round=8")
+        con.execute("DELETE FROM player_lines WHERE player IN ('AAAG1','AAAG2') AND game>=90")
+    data = load(con)
+    assert data.price("AAAG1") == 9.9 and data.price("AAAG2") == 4.0

@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass, field, replace
 # Bump on every change to the maths or the pick criteria and note the reason in ALGORITHM_LOG.md.
 MODEL_VERSION = "1.3"
 POSITIONS = ("Guard", "Forward", "Center")
+MIN_PRICE = 4.0  # the game never goes below this
+DNP_DROP = 0.1  # price lost for a round the player sits out
 MAX_MINUTES = 30.0  # upper limit for minutes gained through redistribution
 WIN_BONUS = 0.1
 STATUSES = {"out": "out", "doubt": "doubtful", "back": "returning"}
@@ -127,12 +129,18 @@ class Data:
         if player not in self.prices:
             return None
         price, since = self.prices[player]
+        lines = self.player_lines.get(player, [])
         by_round: dict[int, float] = defaultdict(float)
-        for line in self.player_lines.get(player, []):
-            by_round[line.round] += line.fantasy
+        for line in lines:
+            if line.minutes > 0:
+                by_round[line.round] += line.fantasy
         for rnd in self.finished_rounds():
-            if rnd > since:
-                price = round(price + (by_round[rnd] - 1.1 * price) / 25, 1)
+            if rnd <= since or not lines:
+                continue
+            if rnd in by_round:
+                price = max(MIN_PRICE, round(price + (by_round[rnd] - 1.1 * price) / 25, 1))
+            elif any(x.round == rnd for x in self.team_lines.get(lines[-1].team, [])):
+                price = max(MIN_PRICE, round(price - DNP_DROP, 1))  # the club played without him
         return price
 
 

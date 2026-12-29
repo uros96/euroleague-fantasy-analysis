@@ -20,6 +20,8 @@ Rules for changes:
   five weakest rebounding teams, +2.1 points on 79 cases) and "cold3" (mostly shoots threes, last 3
   games 10+ points below own season, -1.1 on 192 cases). With 30 tests some will look good by chance.
 - No effect: streaks, last result, rest, road trips, foul trouble, shot volume trends.
+- Price estimate: a player who sits out while the club plays loses 0.1, never below 4.0. Over nine
+  rounds from real prices the mean error fell from 0.16 to 0.035, with all 296 within 0.2.
 - Price risers page. Price change is about (points - 1.1 * price) / 25: on real prices for rounds
   11-19 the error was within 0.1 in 81% of cases and the direction right in 98%.
 
