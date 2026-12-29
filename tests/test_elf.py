@@ -559,7 +559,7 @@ def test_role_and_missed_game_corrections(con):
             con.execute("INSERT INTO details VALUES (?,?,?,5,8,4,1)",
                         (game, player, int(player.endswith(("G1", "F1", "F2", "C1", "G2")))))
     after = {p.player: p.fantasy for p in project_round(load(con), 10)}
-    assert after["AAAG1"] - before["AAAG1"] == pytest.approx(Params().starter_bonus)
+    assert after["AAAG1"] == pytest.approx(before["AAAG1"])  # starters get no bonus
     assert before["AAAG3"] - after["AAAG3"] == pytest.approx(Params().bench_penalty)
     with con:
         con.execute("DELETE FROM player_lines WHERE player='AAAF3' AND game>=90")

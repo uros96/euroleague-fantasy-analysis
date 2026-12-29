@@ -26,8 +26,7 @@ class Params:
 
     minutes_half_life: float = 8.0  # about 10 games in practice; shorter is worse in the backtest
     absence_half_life: float = 3.0  # how quickly teammates take over an absent player's minutes
-    starter_bonus: float = 0.5  # fantasy points for a regular starter
-    bench_penalty: float = 0.5  # and against a player who usually comes off the bench
+    bench_penalty: float = 0.5  # fantasy points off a player who usually comes off the bench
     missed_penalty: float = 1.3  # after missing the team's last game
     absence_share: float = 0.25  # share of the absent player's minutes that heirs really get
     rate_half_life: float = 12.0
@@ -448,16 +447,15 @@ class View:
         return math.sqrt((ss + 10 * typical**2) / (max(len(values) - 1, 0) + 10))
 
     def _role_adjustment(self, player: str, ls: list[PlayerLine], missed: int) -> float:
-        """Small correction for starting role and for coming back after a missed game."""
+        """Small penalty for a usual bench player and for coming back after a missed game."""
         prm = self.params
         result = -prm.missed_penalty if missed else 0.0
         starts = [self.data.details[(x.game, player)]["started"] for x in ls
                   if (x.game, player) in self.data.details]
         if len(starts) >= 5:
             share = _mean(starts)
-            if share >= 0.8:
-                result += prm.starter_bonus
-            elif share <= 0.2:
+            # No bonus for regular starters: it lifted borderline players into the picks.
+            if share <= 0.2:
                 result -= prm.bench_penalty
         return result
 

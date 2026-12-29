@@ -9,9 +9,13 @@ Rules for changes:
 
 ## v1.3 (29 Dec 2026, from round 21)
 
-- Small corrections in fantasy points: regular starter (started 80%+ of games) +0.5, usual bench
-  player (20% or less) -0.5, missed the team's last game -1.3. Found by testing 30 signals against
-  the projection on rounds 8-19.
+- Small penalties in fantasy points: usual bench player (started 20% of games or less) -0.5, missed
+  the team's last game -1.3. Found by testing 30 signals against the projection on rounds 8-19.
+- Rejected: +0.5 for a regular starter. It did not reduce the error (5.803 vs 5.802) and lowered the
+  picks that broke out from 41% to 39% and captain points from 23.6 to 23.0.
+- Result on rounds 6-19 against v1.2: PIR MAE 5.780 vs 5.802, picks that broke out 40.9% both,
+  captain 23.8 vs 23.6. Price rises among the top 10: 52% vs 54% (90 cases). All within chance, and
+  the corrections were chosen on these same rounds.
 - Tracked only, no effect on projections or picks: "rebounder" (7+ rebounds per 30 against one of the
   five weakest rebounding teams, +2.1 points on 79 cases) and "cold3" (mostly shoots threes, last 3
   games 10+ points below own season, -1.1 on 192 cases). With 30 tests some will look good by chance.
