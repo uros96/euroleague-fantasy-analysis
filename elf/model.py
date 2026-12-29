@@ -10,7 +10,7 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, field, replace
 
 # Bump on every change to the maths or the pick criteria and note the reason in ALGORITHM_LOG.md.
-MODEL_VERSION = "1.5"
+MODEL_VERSION = "1.6"
 POSITIONS = ("Guard", "Forward", "Center")
 MIN_PRICE = 4.0  # the game never goes below this
 DNP_DROP = 0.1  # price lost for a round the player sits out
@@ -24,6 +24,10 @@ PLAY_PRIOR = 0.5  # weight of the season share next to the recent games
 OPENING_ODDS = 2.0  # odds of appearing double when a regular at the same position is newly out
 OPENING_MINUTES = 14.0  # who counts as such a regular
 DOUBT_CHANCE = 0.5
+REGULAR_MINUTES = 14.0  # whose absence can explain a teammate's minutes
+COVER_WINDOW = 5  # latest team games in which an absence still matters
+COVER_GAIN = 6.0  # extra minutes that count as covering for someone
+COVER_CUT = 0.3  # how far a stand-in goes back to the usual minutes once the regular is back
 BOOM_MINUTES = 21.0  # average minutes small-role players got when they broke out
 
 
@@ -194,6 +198,17 @@ def load(con: sqlite3.Connection) -> Data:
     statuses = {r["player"]: r["status"] for r in reported}
     manual = {r["player"]: r["status"] for r in con.execute("SELECT * FROM status")}
     statuses |= manual
+    moved = {r["player"]: r["club"] for r in reported}
+    listed = set(moved)
+    for r in con.execute("SELECT * FROM cleared"):
+        p, club = r["player"], r["club"]
+        if p in listed or p not in player_lines or player_lines[p][-1].utc > r["removed"]:
+            continue  # listed again, or has had a game since
+        moved[p] = club
+        # If the club has played without the player, being off the report meant nothing.
+        waiting = not any(x.utc > r["removed"] for x in team_lines.get(club, []))
+        if r["status"] and (waiting or r["status"] == "out"):
+            statuses.setdefault(p, r["status"])
     details = {(r["game"], r["player"]): dict(r) for r in con.execute("SELECT * FROM details")}
     return Data(
         details=details,
@@ -207,8 +222,7 @@ def load(con: sqlite3.Connection) -> Data:
         statuses={p: s for p, s in statuses.items() if s != "ok"},
         confirmed=frozenset(p for p, s in manual.items() if s == "ok"),
         moved={
-            r["player"]: r["club"] for r in reported
-            if r["player"] in last_team and last_team[r["player"]] != r["club"]
+            p: club for p, club in moved.items() if p in last_team and last_team[p] != club
         },
     )
 
@@ -277,6 +291,18 @@ class Projection:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class Cover:
+    """Minutes a player got while a regular at the same position was out."""
+
+    player: str
+    regular: str
+    rounds: list[int]  # which of the latest rounds the regular missed
+    without: float  # average minutes in those rounds
+    usual: float  # average minutes when the regular plays, counting games sat out
+    state: str  # the regular is "back", "doubt" or "out"
+
+
 class View:
     """A slice of the data: only games that started before ``before``."""
 
@@ -309,6 +335,7 @@ class View:
                 self.lineups[(x.game, x.team)].append(p)
         self._weak_boards: set[str] | None = None
         self._factors: dict[tuple[str, str, int, bool], float] = {}
+        self._covers: dict[str, list[Cover]] = {}
 
     def _position_rates(self) -> dict[str, float]:
         pir, mins = defaultdict(float), defaultdict(float)
@@ -431,6 +458,44 @@ class View:
             chance = chance * OPENING_ODDS / (1 - chance + chance * OPENING_ODDS)
         return chance
 
+    def covers(self, team: str) -> dict[str, Cover]:
+        """Players of a team whose recent minutes came while a regular was out."""
+        if team not in self._covers:
+            self._covers[team] = self._find_covers(team)
+        result: dict[str, Cover] = {}
+        for c in self._covers[team]:
+            status = self.data.statuses.get(c.regular)
+            c = replace(c, state=status) if status in STATUSES else c
+            old = result.get(c.player)
+            if old is None or c.without - c.usual > old.without - old.usual:
+                result[c.player] = c
+        return result
+
+    def _find_covers(self, team: str) -> list[Cover]:
+        """All such pairs, judged only from who played; statuses are applied later."""
+        games, roster, result = self.team_lines.get(team, []), self.rosters[team], []
+
+        def average(player: str, part: list[TeamLine]) -> float:
+            return _mean([self.minutes.get((x.game, player), 0) for x in part])
+
+        for q in roster:
+            on = [self.minutes.get((x.game, q), 0) > 0 for x in games]
+            if True not in on or self.base_minutes(q) < REGULAR_MINUTES:
+                continue
+            present = [x for x, o in zip(games, on, strict=True) if o]
+            first = max(on.index(True), len(games) - COVER_WINDOW)  # not yet in the team before
+            absent = [x for x, o in zip(games[first:], on[first:], strict=True) if not o]
+            if len(absent) < 2 or len(present) < 3:
+                continue
+            for p in roster:
+                if p == q or self.data.pos[p] != self.data.pos[q]:
+                    continue
+                without, usual = average(p, absent), average(p, present)
+                if without >= 10 and without - usual >= COVER_GAIN:
+                    result.append(Cover(p, q, [x.round for x in absent], without, usual,
+                                        "back" if on[-1] else "out"))
+        return result
+
     def redistribute(
         self, team: str, absent: list[str], returning: list[str]
     ) -> tuple[dict[str, float], dict[str, dict[str, float]]]:
@@ -443,8 +508,14 @@ class View:
         """
         active = [p for p in self.rosters[team] if p not in absent]
         minutes = {p: self.base_minutes(p) for p in active if self.missed(p, team) < 2}
-        base = dict(minutes)
         source: dict[str, dict[str, float]] = defaultdict(dict)
+        for p, c in self.covers(team).items():
+            # Someone only now returning is handled at the end.
+            if c.state == "back" and p in minutes and c.regular not in (*absent, *returning):
+                loss = COVER_CUT * max(minutes[p] - c.usual, 0.0)
+                minutes[p] -= loss
+                source[p][c.regular] = -loss
+        base = dict(minutes)
         for out in absent:
             pool = self.base_minutes(out) * self.played_share(out, team)
             pool *= self.params.absence_share
@@ -726,7 +797,8 @@ def _add_signals(view: View, p: Projection, source: dict[str, float]) -> None:
         p.reasons.append(f"Cheap option: {p.price:.1f} cr")
     if sum(lost.values()) >= 2:
         who = ", ".join(names[q] for q in lost)
-        p.reasons.append(f"Caution, {who} returning (−{sum(lost.values()):.0f} min)")
+        be = "is" if len(lost) == 1 else "are"
+        p.reasons.append(f"Caution, {who} {be} back (−{sum(lost.values()):.0f} min)")
     if p.missed:
         p.reasons.append(f"Caution, games missed in a row: {p.missed}")
     if p.status:

@@ -827,3 +827,69 @@ def test_cover_note_follows_the_missing_regular(con):
     assert "AAAF3" not in impact.covers(View(data))
     page = TestClient(web.app, base_url="http://localhost").get("/").text
     assert "was out, 0 otherwise; now back" in page
+
+
+def test_stand_in_loses_minutes_when_regular_is_back(con):
+    sql = "(SELECT code FROM games WHERE round {})"
+    with con:
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG1' AND game IN "
+                    + sql.format("IN (7, 8)"))
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG3' AND game IN "
+                    + sql.format("NOT IN (7, 8, 9)"))
+    data = load(con)
+
+    def minutes(**statuses):
+        changed = replace(data, statuses=statuses)
+        return {p.player: p.minutes for p in project_round(changed, 10)}["AAAG3"]
+
+    usual = View(data).covers("AAA")["AAAG3"].usual
+    assert minutes() == pytest.approx(15 - 0.3 * (15 - usual))
+    assert minutes(AAAG1="out") >= 15  # still covering
+    reasons = {p.player: p.reasons for p in project_round(data, 10)}["AAAG3"]
+    assert any("G1, AAA is back" in x for x in reasons)
+
+
+def test_leaving_the_injury_report(con, monkeypatch):
+    monkeypatch.setattr(injuries, "CLUBS", injuries.CLUBS | {"aaa": "AAA", "bbb": "BBB"})
+    with con:
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE game IN (SELECT code FROM games "
+                    "WHERE round IN (8, 9)) AND player IN ('AAAG1','AAAF1','AAAC1','AAAC2')")
+
+    def entry(name, status, note="knee", club="AAA"):
+        return injuries.Entry(club, name, status, note)
+
+    stay = [entry(f"{x} {t}", "Ready", club=t) for t in ("CCC", "DDD")
+            for x in ("G1", "G2", "G3", "F1", "F2", "F3")]
+    first = [entry("G1 AAA", "Out"), entry("F1 AAA", "Uncertain"),
+             entry("C1 AAA", "Uncertain", "DNP (coach's decision)"),
+             entry("C2 AAA", "Out", "Parted ways with the club"),
+             entry("G3 AAA", "Expected", "New signing", "BBB"), *stay]
+    injuries.store(con, first)
+    injuries.store(con, stay)
+    with con:  # the test games are in 2099, the report came after the last of them
+        con.execute("UPDATE cleared SET removed='2099-01-09T23:00:00Z'")
+    data = load(con)
+    # G3 played in the last round, so only the transfer is remembered.
+    assert data.statuses == {"AAAG1": "doubt", "AAAF1": "back", "AAAC2": "out"}
+    assert data.moved == {"AAAG3": "BBB"}
+    page = TestClient(web.app, base_url="http://localhost").get("/players").text
+    assert "No longer in the report" in page
+    raw = "SELECT COUNT(*) FROM injury_history WHERE raw='Removed'"
+    assert con.execute(raw).fetchone()[0] == 5
+    injuries.store(con, stay)  # nothing new: the conclusion stays
+    assert load(con).statuses == data.statuses
+    injuries.store(con, [entry("G1 AAA", "Out"), *stay])
+    assert load(con).statuses["AAAG1"] == "out"
+    # The club plays again: whoever did not appear is no longer assumed to be returning.
+    with con:
+        con.execute("UPDATE cleared SET removed='2099-01-08T00:00:00Z'")
+        con.execute("DELETE FROM player_lines WHERE player IN ('AAAF1','AAAC2') AND game IN "
+                    "(SELECT code FROM games WHERE round IN (8, 9))")
+    assert "AAAF1" not in load(con).statuses and load(con).statuses["AAAC2"] == "out"
+
+
+def test_changed_page_is_not_read_as_recoveries(con):
+    names = ("G1", "G2", "F1", "F2")
+    injuries.store(con, [injuries.Entry("AAA", f"{x} AAA", "Out", "knee") for x in names])
+    injuries.store(con, [injuries.Entry("AAA", "G1 AAA", "Out", "knee")])
+    assert con.execute("SELECT COUNT(*) FROM cleared").fetchone()[0] == 0

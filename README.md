@@ -41,7 +41,12 @@ projections.
 
 **Key players** shows how much each team depends on a player and who gets the minutes without them.
 A note on **Picks**, **Hidden aces** and **Price risers** says when someone's minutes came while a
-regular at the same position was out, and whether that regular is back. Both are for reading only.
+regular at the same position was out, and whether that regular is back. The page is
+for reading only; once the regular is back, the projection takes off part of those minutes.
+
+A player who disappears from the injury report counts as returning (doubtful if they were still
+"Out") until the club's next game, and a transfer it mentioned is remembered. **Players and
+injuries** shows who that is; your own choice of status always takes priority.
 
 **Price risers** lists players whose price is likely to go up over the next three rounds, with a separate
 list of cheap ones, an alert (also on **Picks** and Telegram) when a quiet cheap player has a big

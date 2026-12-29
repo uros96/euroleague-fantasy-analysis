@@ -7,6 +7,21 @@ Rules for changes:
 3. A change must also be better on rounds that were not used to choose it.
 4. With every change, bump `MODEL_VERSION` in `elf/model.py` and add an entry here.
 
+## v1.6 (30 Dec 2026)
+
+- A stand-in whose minutes came while a regular at the same position was out goes 30% of the way
+  back to the usual minutes once the regular has returned. 30% was the best value in each season
+  separately.
+- For these players RMSE went from 7.10 to 7.03 this season (143 cases) and from 6.99 to 6.89 last
+  season (435). They were projected 0.8-1.0 points too high, now within 0.1. Over everyone the gain
+  is small (7.535 to 7.532 and 7.499 to 7.494), and the 95% interval for both seasons together
+  still touches zero, so keep watching it.
+- Players who disappear from the injury report are now recognized: "Out" becomes doubtful, other
+  injuries become returning, until the club's next game. Someone who left the club stays out, and a
+  coach's decision changes nothing. How often such players really play is not known yet, because
+  past reports were not kept. Removals are now saved in injury_history to measure it.
+- Fixed: a transfer mentioned only in the report was forgotten once the player was removed from it.
+
 ## Notes without a change to the model (29 Dec 2026)
 
 - New note: minutes that came while a regular at the same position was out. When the regular was

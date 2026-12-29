@@ -19,6 +19,9 @@ STATUS_MAP = {
     "out": "out", "doubtful": "doubt", "uncertain": "doubt", "questionable": "doubt",
     "game-time": "doubt", "expected": "ok", "probable": "ok", "ready": "ok",
 }
+# After leaving the report these players are still not playing for the club.
+LEFT = re.compile(r"parted ways|deregistered|not included in official|left the (club|team)"
+                  r"|released|terminated|waived", re.I)
 # Word that identifies a club on BasketNews -> API code.
 CLUBS = {
     "efes": "IST", "milan": "MIL", "barca": "BAR", "barcelona": "BAR", "besiktas": "BES",
@@ -93,6 +96,34 @@ def _keep(con: sqlite3.Connection, data: Data, rows: list[tuple[str, ...]]) -> N
                     [(*key, *row, now) for row in rows])
 
 
+def _cleared(
+    old: list[sqlite3.Row], listed: set[str], unmatched: list[str], view: View
+) -> list[tuple[str, ...]]:
+    """Players who were in the previous report but are not in the new one.
+
+    Their transfer is remembered, and after an injury they count as returning (doubtful if they
+    were still "Out"). A coach's decision is not an injury, so then nothing is assumed.
+    """
+    gone = [r for r in old if r["player"] not in listed]
+    if len(gone) > len(old) / 2:
+        return []  # more likely a changed page than so many recoveries
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    spelled = [set(name_key(x)) for x in unmatched]
+    result = []
+    for r in gone:
+        surname = set(name_key(view.data.names[r["player"]].split(",")[0]))
+        if any(surname <= words for words in spelled):
+            continue  # still listed, only spelled differently
+        if LEFT.search(r["note"]):
+            status = "out"
+        elif view.missed(r["player"], r["club"]) < 2 or "coach's decision" in r["note"].lower():
+            status = ""
+        else:
+            status = "doubt" if r["status"] == "out" else "back"
+        result.append((r["player"], r["club"], status, r["raw"], r["note"], now))
+    return result
+
+
 def store(con: sqlite3.Connection, entries: list[Entry]) -> list[str]:
     """Replace the previous report with a new one. Returns the unmatched names."""
     data = load(con)
@@ -111,10 +142,17 @@ def store(con: sqlite3.Connection, entries: list[Entry]) -> list[str]:
         if status == "ok" and view.missed(player, e.club) >= 2:
             status = "back"
         rows[player] = (player, e.club, status, e.status, e.note[:500])
+    old = con.execute("SELECT * FROM injuries").fetchall()
+    names = [u.rsplit(" (", 1)[0] for u in unmatched]
+    cleared = _cleared(old, set(rows), names, view)
     with con:
+        con.executemany("DELETE FROM cleared WHERE player=?", [(p,) for p in rows])
+        con.executemany("INSERT OR REPLACE INTO cleared VALUES (?,?,?,?,?,?)", cleared)
         con.execute("DELETE FROM injuries")
         con.executemany("INSERT INTO injuries VALUES (?,?,?,?,?)", rows.values())
-        _keep(con, data, list(rows.values()))
+        gone = [(p, club, status, "Removed", note)
+                for p, club, status, _, note, _ in map(tuple, con.execute("SELECT * FROM cleared"))]
+        _keep(con, data, [*rows.values(), *gone])
     set_meta(con, "injuries_unmatched", "; ".join(unmatched))
     set_meta(con, "injuries_sync", datetime.now(UTC).isoformat(timespec="seconds"))
     return unmatched

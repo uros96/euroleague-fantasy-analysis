@@ -1,17 +1,12 @@
-"""Who a team depends on, who steps in without them, and whose minutes are only borrowed.
-
-Only for reading. Nothing here changes the projections.
+"""Who a team depends on and who steps in without them. Only for reading.
 """
 
 import copy
 from dataclasses import dataclass, replace
 
-from .model import Data, Params, Projection, View, _project_team, turns
+from .model import Cover, Data, Params, Projection, View, _project_team, turns
 
 KEY_MINUTES = 18.0  # who counts as a key player
-REGULAR_MINUTES = 14.0  # whose absence can explain a teammate's minutes
-WINDOW = 5  # latest team games in which an absence still matters
-GAIN = 6.0  # extra minutes that count as covering for someone
 
 
 @dataclass
@@ -40,18 +35,6 @@ class Impact:
     def thin(self) -> bool:
         """Whether the others at the position together play less than this player."""
         return self.cover < self.minutes
-
-
-@dataclass
-class Cover:
-    """Minutes a player got while a regular at the same position was out."""
-
-    player: str
-    regular: str
-    rounds: list[int]  # which of the latest rounds the regular missed
-    without: float  # average minutes in those rounds
-    usual: float  # average minutes when the regular plays, counting games sat out
-    state: str  # the regular is "back", "doubt" or "out"
 
 
 def key_players(data: Data, rnd: int, params: Params | None = None) -> list[Impact]:
@@ -96,33 +79,5 @@ def _stand_ins(now: dict[str, Projection], then: list[Projection]) -> list[Stand
 
 
 def covers(view: View) -> dict[str, Cover]:
-    """Players whose recent minutes came while a regular at the same position was out."""
-    data, result = view.data, {}
-    for team, roster in view.rosters.items():
-        games = view.team_lines.get(team, [])
-        for q in roster:
-            if view.base_minutes(q) < REGULAR_MINUTES:
-                continue
-            on = [view.minutes.get((x.game, q), 0) > 0 for x in games]
-            if True not in on:
-                continue
-            first = on.index(True)  # before that the player was not in the team yet
-            absent = [x for x, o in zip(games[first:], on[first:], strict=True) if not o]
-            absent = [x for x in absent if x in games[-WINDOW:]]
-            present = [x for x, o in zip(games, on, strict=True) if o]
-            if len(absent) < 2 or len(present) < 3:
-                continue
-            status = data.statuses.get(q)
-            state = status if status in ("doubt", "back", "out") else "back" if on[-1] else "out"
-            for p in roster:
-                if p == q or data.pos[p] != data.pos[q]:
-                    continue
-                without = sum(view.minutes.get((x.game, p), 0) for x in absent) / len(absent)
-                usual = sum(view.minutes.get((x.game, p), 0) for x in present) / len(present)
-                gain = without - usual
-                if gain < GAIN or without < 10:
-                    continue
-                old = result.get(p)
-                if old is None or gain > old.without - old.usual:
-                    result[p] = Cover(p, q, [x.round for x in absent], without, usual, state)
-    return result
+    """The note for every player whose recent minutes came while a regular was out."""
+    return {p: c for team in view.rosters for p, c in view.covers(team).items()}

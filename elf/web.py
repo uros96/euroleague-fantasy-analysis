@@ -666,8 +666,11 @@ def players(request: Request, con: Con, team: str = "") -> Response:
     team = team if team in teams else ""
     manual = {r["player"]: r for r in con.execute("SELECT * FROM status")}
     reported = {r["player"]: r for r in con.execute("SELECT * FROM injuries")}
+    cleared = {r["player"]: r for r in con.execute("SELECT * FROM cleared")
+               if view.player_lines[r["player"]][-1].utc <= r["removed"]}
     rows = [
         {
+            "cleared": cleared.get(p), "now": data.statuses.get(p, ""),
             "code": p, "name": data.names[p], "team": t, "pos": data.pos[p],
             "price": data.price(p), "status": manual[p]["status"] if p in manual else "",
             "note": manual[p]["note"] if p in manual else "", "report": reported.get(p),
@@ -678,7 +681,7 @@ def players(request: Request, con: Con, team: str = "") -> Response:
     rows.sort(key=lambda r: (data.teams[r["team"]], -r["minutes"]))
     # No team selected: only those who need a decision (have a status or recently missed games).
     if not team:
-        rows = [r for r in rows if r["status"] or r["report"]
+        rows = [r for r in rows if r["status"] or r["report"] or r["cleared"]
                 or (1 <= r["missed"] <= 6 and r["minutes"] >= 12)]
     return _page(request, "players.html", con, rows=rows, teams=teams, names=data.teams, team=team,
                  priced=len(data.prices), total=len(data.names), source=injuries.URL,
