@@ -105,6 +105,38 @@ def shots_per_30(data: Data, player: str, lines: list[PlayerLine]) -> float:
 
 
 @dataclass
+class Fixture:
+    """An upcoming game and whether it suits the player. A note, not part of any forecast."""
+
+    round: int
+    opp: str
+    home: bool
+    win: float
+    allowed: float  # what the opponent allows to the position (1.10 = 10% more than expected)
+
+    @property
+    def verdict(self) -> str:
+        """``good``, ``hard`` or ``neutral``."""
+        if self.win < 0.3 or (self.allowed <= 0.92 and not self.home):
+            return "hard"
+        if self.allowed >= 1.08 and (self.home or self.win >= 0.5):
+            return "good"
+        return "neutral"
+
+
+def fixtures(data: Data, view: View, player: str, team: str, rnd: int) -> list[Fixture]:
+    """The team's games in the next ``ROUNDS`` rounds from ``rnd``."""
+    result = []
+    for g in data.games:
+        if rnd <= g.round < rnd + ROUNDS and not g.played and team in (g.home, g.road):
+            home = g.home == team
+            opp = g.road if home else g.home
+            result.append(Fixture(g.round, opp, home, view.win_probability(team, opp, home),
+                                  view.defense_factor(opp, data.pos[player])))
+    return sorted(result, key=lambda x: x.round)
+
+
+@dataclass
 class Breakout:
     """A cheap, quiet player who has just had a big game."""
 
@@ -117,14 +149,18 @@ class Breakout:
     price: float  # after that game's round
     shots: float
     first: bool  # never had such a game before
+    recent: int  # good games (BIG_POINTS or more) among the last three
+    pos: str
+    ahead: list[Fixture]
 
 
-def breakouts(data: Data) -> list[Breakout]:
+def breakouts(data: Data, rnd: int | None = None) -> list[Breakout]:
     """Cheap players whose latest game was big, before the price has caught up.
 
-    Only the team's latest game counts, so an alert disappears after the next one.
+    Only the team's latest game counts, so an alert disappears after the next one. ``rnd`` is the
+    round trades are made for; the notes on opponents start there.
     """
-    finished, result = set(data.finished_rounds()), []
+    finished, result, view = set(data.finished_rounds()), [], View(data)
     for player, every in data.player_lines.items():
         lines = [x for x in every if x.minutes > 0]
         price = data.price(player)
@@ -142,5 +178,7 @@ def breakouts(data: Data) -> list[Breakout]:
             continue
         first = not any(x.minutes >= BIG_MINUTES and x.fantasy >= BIG_POINTS for x in earlier)
         result.append(Breakout(player, last.team, last.round, last.minutes, last.fantasy, average,
-                               price, shots_per_30(data, player, lines), first))
+                               price, shots_per_30(data, player, lines), first,
+                               sum(x.fantasy >= BIG_POINTS for x in lines[-3:]), data.pos[player],
+                               fixtures(data, view, player, last.team, rnd) if rnd else []))
     return sorted(result, key=lambda x: (-(x.shots >= SHOOTER), -x.points))

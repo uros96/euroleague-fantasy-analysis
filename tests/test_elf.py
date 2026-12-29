@@ -626,6 +626,9 @@ def test_big_game_of_a_cheap_player_raises_an_alert_once(con, monkeypatch):
     found = risers.breakouts(load(con))
     assert [(x.player, x.round, x.first) for x in found] == [("AAAG3", 9, True)]
     assert "G3, AAA" in service.breakout_message(load(con), found)
+    ahead = risers.breakouts(load(con), 10)[0].ahead
+    assert [(g.round, g.opp, g.home) for g in ahead] == [(10, "CCC", True)]
+    assert "Next: vs CCC" in service.breakout_message(load(con), risers.breakouts(load(con), 10))
     client = TestClient(web.app, base_url="http://localhost")
     for path in ("/", "/risers"):
         assert "first big game" in client.get(path).text
@@ -639,3 +642,12 @@ def test_big_game_of_a_cheap_player_raises_an_alert_once(con, monkeypatch):
     service.set_fantasy(con, load(con), "AAAG3", "Guard", 4.7)
     add_game(con, 100, 10, "AAA", "CCC")
     assert not risers.breakouts(load(con))
+
+
+def test_fixture_verdicts():
+    def verdict(home, win, allowed):
+        return risers.Fixture(20, "OLY", home, win, allowed).verdict
+
+    assert verdict(False, 0.2, 1.2) == "hard"  # a likely heavy defeat outweighs a soft position
+    assert verdict(False, 0.5, 0.9) == "hard" and verdict(True, 0.5, 0.9) == "neutral"
+    assert verdict(True, 0.4, 1.1) == "good" and verdict(False, 0.4, 1.1) == "neutral"

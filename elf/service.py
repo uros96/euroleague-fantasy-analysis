@@ -816,6 +816,11 @@ def breakout_message(data: Data, found: list[risers.Breakout]) -> str:
         shooter = ", shoots a lot" if x.shots >= risers.SHOOTER else ""
         out.append(f"• {data.names[x.player]} ({x.team}, {x.price:.1f} cr): {x.points:.0f} points "
                    f"in {x.minutes:.0f} min, average before {x.average:.1f}; {kind}{shooter}")
+        if x.recent > 1:
+            out.append(f"  {x.recent} good games in the last 3")
+        for g in x.ahead[:1]:
+            out.append(f"  Next: {'vs' if g.home else 'at'} {g.opp}, {g.verdict} matchup "
+                       f"(win chance {g.win:.0%}, allows {x.pos.lower()}s {g.allowed - 1:+.0%})")
     return "\n".join(out)
 
 
@@ -861,7 +866,8 @@ def notify(con: sqlite3.Connection) -> list[str]:
             set_meta(con, "sent_lineup", mark)
             sent.append("lineup")
     known = set(json.loads(get_meta(con, "sent_breakouts", "[]")))
-    fresh = [x for x in risers.breakouts(data) if f"{x.round}:{x.player}" not in known]
+    fresh = [x for x in risers.breakouts(data, trade_round(data))
+             if f"{x.round}:{x.player}" not in known]
     if fresh and telegram(breakout_message(data, fresh)):
         known |= {f"{x.round}:{x.player}" for x in fresh}
         set_meta(con, "sent_breakouts", json.dumps(sorted(known)))

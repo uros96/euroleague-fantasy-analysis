@@ -30,6 +30,10 @@ of 351 positions there are estimated).
   season (85, simulated prices), versus 19% and 20%. The thresholds were chosen on these rounds. It
   is an alert only, projections and picks do not use it. "Shoots a lot" (9+ shots per 30 minutes) is
   a label to follow from round 21.
+- The alert notes the next three opponents: hard is a win chance under 30% or a tough defense away,
+  good is a soft defense (8%+) at home or as favourite. A note only: after a big game the next one
+  brought 7.1 points in good and 8.7 in hard matchups this season, 8.3 and 8.9 last season. For all
+  small players it is 6.7 versus 5.8 and 6.2 versus 5.8.
 - Tried for cheap players without a clear gain: last 3 or 5 games, minutes and shot trends, a recent
   start, a team-mate out, weak defences ahead, last price move, PIR per minute.
 - The backtest also shows the season average and picks that did not play.

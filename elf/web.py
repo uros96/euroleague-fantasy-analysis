@@ -245,7 +245,7 @@ def index(request: Request, con: Con) -> Response:
     return _page(request, "index.html", con, data=data, rnd=rnd, picks=pick(projections),
                  projections=sorted(projections, key=lambda p: -p.fantasy),
                  games=data.round_games(rnd) if rnd else [], stale=injuries.stale(con),
-                 breakouts=risers.breakouts(data))
+                 breakouts=risers.breakouts(data, service.trade_round(data)))
 
 
 @app.get("/aces")
@@ -332,7 +332,7 @@ def price_risers(request: Request, con: Con) -> Response:
     rnd = service.trade_round(data)
     rows = risers.forecast(data, rnd, service.get_params(con)) if rnd else []
     mine = set(squad.get_squad(con).players)
-    big = risers.breakouts(data)
+    big = risers.breakouts(data, rnd)
     return _page(
         request, "risers.html", con, rnd=rnd, live=rnd != data.next_round(), names=data.names,
         mine=mine, count=max((len(x.points) for x in rows), default=0), top=rows[:20],
