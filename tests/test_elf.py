@@ -1,14 +1,33 @@
 """Tests on a made-up league, plus a check against the SPEC when a real database exists."""
 
 import json
+import random
 import sqlite3
+from collections import Counter
+from dataclasses import replace
+from itertools import combinations, product
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from elf import auth, captain, coach, injuries, lineup, service, squad, web
-from elf.db import DEFAULT_PATH, connect
+from elf import (
+    auth,
+    builder,
+    calls,
+    captain,
+    coach,
+    impact,
+    injuries,
+    lineup,
+    risers,
+    service,
+    simulate,
+    squad,
+    trends,
+    web,
+)
+from elf.db import DEFAULT_PATH, SCHEMA, connect, set_meta
 from elf.model import (
     MODEL_VERSION,
     Params,
@@ -17,6 +36,8 @@ from elf.model import (
     load,
     pick,
     project_round,
+    top,
+    upside,
     without_statuses,
 )
 from elf.sync import store_box, store_schedule
@@ -167,9 +188,9 @@ def test_notify_sends_only_on_change(con, monkeypatch):
 
 def test_web_pages_and_status_form(con):
     client = TestClient(web.app, base_url="http://localhost")  # without "with": no sync loop
-    for path in ("/", "/aces", "/prices", "/prices.csv", "/captain", "/coaches", "/lineup",
-                 "/team", "/defenses", "/players", "/players?team=AAA", "/report", "/model",
-                 "/fantasy.csv"):
+    for path in ("/", "/aces", "/key", "/prices", "/prices.csv", "/captain", "/risers", "/coaches",
+                 "/lineup", "/team", "/defenses", "/players", "/players?team=AAA", "/report",
+                 "/model", "/fantasy.csv"):
         assert client.get(path).status_code == 200, path
     form = {"pos": "Center", "status": "out", "price": "7,5", "team": "AAA"}
     evil = client.post("/players/AAAC1", data=form, headers={"Origin": "http://evil.test"})
@@ -187,6 +208,7 @@ def test_spec_reference_factors():
     c.row_factory = sqlite3.Row
     with sqlite3.connect(DEFAULT_PATH) as source:
         source.backup(c)
+    c.executescript(SCHEMA)  # an older database may not have the newest tables
     c.execute("DELETE FROM fantasy")
     data = load(c)
     cut = min(g.utc for g in data.round_games(20))
@@ -221,6 +243,18 @@ def test_injury_report_statuses_moves_and_manual_override(con, monkeypatch):
     with con:
         con.execute("INSERT INTO status VALUES ('AAAC1','ok','','')")
     assert "AAAC1" not in load(con).statuses
+
+
+def test_last_injury_report_before_every_round_is_kept(con):
+    row = "SELECT round, turn, player, raw FROM injury_history"
+    injuries.store(con, [injuries.Entry("AAA", "G1 AAA", "Out", "knee")])
+    injuries.store(con, [injuries.Entry("AAA", "G1 AAA", "Doubtful", "knee")])
+    assert [tuple(r) for r in con.execute(row)] == [(10, 1, "AAAG1", "Doubtful")]
+    with con:  # the round is over, the next one gets its own copy
+        con.execute("UPDATE games SET played=1")
+    add_game(con, 110, 11, "AAA", "BBB", played=False)
+    injuries.store(con, [injuries.Entry("AAA", "G1 AAA", "Out", "knee")])
+    assert {r["round"] for r in con.execute(row)} == {10, 11}
 
 
 def test_broken_injury_page_keeps_old_report(con):
@@ -532,3 +566,513 @@ def test_lineup_between_turns_from_page_to_report(con, team, monkeypatch):
     assert graded["gain"] > 0 and not graded["assumed"]
     assert "after the changes between turns" in client.get("/report/10").text
     assert "Lineup: opening" in service.review(con)
+
+
+def test_trends_show_double_signal_and_coach_records(con):
+    with con:  # BBB centers score more; in round 10 they play DDD, which allows a lot to centers
+        con.execute("UPDATE player_lines SET pir=pir*1.6 WHERE player IN ('BBBC1','BBBC2')")
+    data = load(con)
+    cells = trends.table(View(data))
+    assert cells["attack"]["BBB"]["Center"].season > 1.1
+    assert cells["defense"]["DDD"]["Center"].rank == 1
+    hot, _ = trends.matchups(data, cells, 10)
+    assert ("BBB", "DDD", "Center") in {(m.team, m.opp, m.pos) for m in hot}
+    records = trends.coaches(data)
+    assert records["AAA"]["own"]["all"].games == 9 == records["AAA"]["against"]["all"].games
+    assert {h["name"]: h["n"] for h in trends.history(data)}["All cases"] == 24
+    client = TestClient(web.app, base_url="http://localhost")
+    assert "Both high" in client.get("/trends").text
+    assert "What they score" in client.get("/trends?team=BBB").text
+
+
+def test_home_edge_and_missed_game_corrections(con):
+    def fantasy(**params):
+        return {p.player: p for p in project_round(load(con), 10, params=Params(**params))}
+
+    plain, edge = fantasy(home_edge=0), fantasy()
+    for p in edge.values():
+        sign = 1 if p.home else -1
+        assert p.fantasy - plain[p.player].fantasy == pytest.approx(sign * Params().home_edge)
+    with con:
+        con.execute("DELETE FROM player_lines WHERE player='AAAF3' AND game>=90")
+    missed, plain = fantasy()["AAAF3"], fantasy(missed_penalty=0)["AAAF3"]
+    assert plain.fantasy - missed.fantasy == pytest.approx(Params().missed_penalty)
+
+
+def test_saved_params_of_an_older_version_still_load(con):
+    set_meta(con, "params", json.dumps({"bench_penalty": 0.5, "defense_weight": 0.7}))
+    assert service.get_params(con) == Params(defense_weight=0.7)
+
+
+def test_price_forecast(con):
+    assert risers.change(15, 5) == pytest.approx(0.38)
+    data = load(con)
+    service.set_fantasy(con, data, "AAAG1", "Guard", 4.0)
+    service.set_fantasy(con, data, "AAAG2", "Guard", 30.0)
+    rows = {x.player: x for x in risers.forecast(load(con), 10)}
+    assert set(rows) == {"AAAG1", "AAAG2"}  # only players with a price
+    assert rows["AAAG1"].total > 0 > rows["AAAG2"].total
+    assert rows["AAAG1"].chance > 0.5 > rows["AAAG2"].chance
+    assert rows["AAAG1"].target > 0.5 > rows["AAAG2"].target
+
+
+def test_rise_chance_counts_rounding_floor_and_absence():
+    def chance(points, price, plays=1.0, rise=0.1):
+        return risers.rise_chance(points, price, 6, plays, rise)
+
+    # Exactly at the threshold a typical game does not move the price by a whole step.
+    assert chance([5.5], 5.0) < 0.5
+    assert chance([8], 5.0, plays=0.5) == pytest.approx(chance([8], 5.0) / 2)
+    # At the floor a missed round costs nothing, above it the lost 0.1 has to be made up.
+    assert chance([8] * 3, 4.0, 0.7, 0.3) > chance([8.55] * 3, 4.5, 0.7, 0.3)
+    assert chance([8] * 3, 5.0, rise=0.3) < chance([8] * 3, 5.0)
+
+
+def test_price_drops_when_sitting_out_and_stops_at_the_floor(con):
+    data = load(con)
+    service.set_fantasy(con, data, "AAAG1", "Guard", 10.0)
+    service.set_fantasy(con, data, "AAAG2", "Guard", 4.0)
+    with con:
+        con.execute("UPDATE fantasy SET price_round=8")
+        con.execute("DELETE FROM player_lines WHERE player IN ('AAAG1','AAAG2') AND game>=90")
+    data = load(con)
+    assert data.price("AAAG1") == 9.9 and data.price("AAAG2") == 4.0
+
+
+def test_big_game_of_a_cheap_player_raises_an_alert_once(con, monkeypatch):
+    with con:
+        con.execute("UPDATE player_lines SET pir=3 WHERE player='AAAG3'")
+        con.execute("UPDATE player_lines SET pir=20, secs=1380 WHERE player='AAAG3' AND game>=90")
+    service.set_fantasy(con, load(con), "AAAG3", "Guard", 4.7)
+    found = risers.breakouts(load(con))
+    assert [(x.player, x.round, x.first) for x in found] == [("AAAG3", 9, True)]
+    assert "G3, AAA" in service.breakout_message(load(con), found)
+    ahead = risers.breakouts(load(con), 10)[0].ahead
+    assert [(g.round, g.opp, g.home) for g in ahead] == [(10, "CCC", True)]
+    assert "Next: vs CCC" in service.breakout_message(load(con), risers.breakouts(load(con), 10))
+    client = TestClient(web.app, base_url="http://localhost")
+    for path in ("/", "/risers"):
+        assert "first big game" in client.get(path).text
+    sent = []
+    monkeypatch.setattr(service, "telegram", lambda text: sent.append(text) or True)
+    assert "breakouts" in service.notify(con)
+    assert "breakouts" not in service.notify(con)
+    # An expensive player, one who is out, or a next quiet game: no alert.
+    service.set_fantasy(con, load(con), "AAAG3", "Guard", 9.0)
+    assert not risers.breakouts(load(con))
+    service.set_fantasy(con, load(con), "AAAG3", "Guard", 4.7)
+    add_game(con, 100, 10, "AAA", "CCC")
+    assert not risers.breakouts(load(con))
+
+
+def test_fixture_verdicts():
+    def verdict(home, win, allowed):
+        return risers.Fixture(20, "OLY", home, win, allowed).verdict
+
+    assert verdict(False, 0.2, 1.2) == "hard"  # a likely heavy defeat outweighs a soft position
+    assert verdict(False, 0.5, 0.9) == "hard" and verdict(True, 0.5, 0.9) == "neutral"
+    assert verdict(True, 0.4, 1.1) == "good" and verdict(False, 0.4, 1.1) == "neutral"
+
+
+def exact_best(pools, budget):
+    """Best team by trying every combination; only for very small pools."""
+    groups = [list(combinations(pools[pos], n))
+              for pos, n in (*squad.SLOTS.items(), (builder.COACH, 1))]
+    teams = (tuple(x for part in parts for x in part) for parts in product(*groups))
+    return max(builder._lineup(t, 0) for t in teams if sum(x.price for x in t) <= budget)
+
+
+@pytest.mark.parametrize("budget", [52, 60, 75, 200])
+def test_ideal_team_matches_the_exact_solution(budget):
+    rng = random.Random(budget)
+    pools = {}
+    for pos, n in (("Guard", 7), ("Forward", 7), ("Center", 4), (builder.COACH, 3)):
+        pools[pos] = []
+        for i in range(n):
+            value, price = rng.uniform(4, 22), rng.randint(40, 160) / 10
+            pools[pos].append(builder._Item(f"{pos}{i}", pos, round(10 * price), value, (value,),
+                                            "" if pos == builder.COACH else f"club{i % 4}"))
+    cheapest = sum(x.price for pos, n in (*squad.SLOTS.items(), (builder.COACH, 1))
+                   for x in sorted(pools[pos], key=lambda x: x.price)[:n])
+    team = builder._search(pools, 10 * budget)
+    if cheapest > 10 * budget:
+        assert team is None
+        return
+    assert sum(x.price for x in team) <= 10 * budget
+    # The search is not guaranteed to be perfect, but must stay within 1%.
+    assert builder._lineup(team, 0) >= 0.99 * exact_best(pools, 10 * budget)
+
+
+def test_ideal_team_and_wildcard(con, team):
+    data = load(con)
+    built, _ = builder.ideal(con, data, 10, 200.0)
+    assert Counter(data.pos[p] for p in built.players) == Counter(squad.SLOTS)
+    assert max(Counter(p[:3] for p in built.players).values()) <= squad.MAX_SAME_CLUB
+    assert builder.ideal(con, data, 10, 5.0)[0] is None
+    free, values = builder.ideal(con, data, 10, None)
+    # Without a budget the most valuable players at every position win.
+    for pos, n in squad.SLOTS.items():
+        top = sorted((values.player(p) for p in values.now if data.pos[p] == pos), reverse=True)
+        mine = sorted((values.player(p) for p in free.players if data.pos[p] == pos), reverse=True)
+        assert mine == pytest.approx(top[:n])
+    assert free.value >= built.value - 1e-9
+    wild, four = builder.wildcard(con, data, 10), squad.plan(con, data, 10)
+    assert wild.bank_after >= 0 and wild.gain >= four.gain - 0.5
+    assert set(four.players) - set(team) == {s.into for s in four.swaps if s.pos != "Coach"}
+    client = TestClient(web.app, base_url="http://localhost")
+    assert "expected points" in client.get("/build?budget=200").text
+    assert "its full price" in client.get("/build?budget=5&unlimited=1").text
+    assert "No full team fits" in client.get("/build?budget=5").text
+    assert "Enter a budget" in client.get("/build?budget=abc").text
+    assert client.get("/trades?trades=11").status_code == 200
+    applied = {"player": four.players, "coach": four.coach, "bank": str(four.bank_after)}
+    assert "Team saved" in client.post("/team", data=applied).text
+    assert sorted(squad.get_squad(con).players) == four.players
+
+
+def test_simulation_compares_two_versions(con, team):
+    data = load(con)
+    projections = project_round(data, 10)
+    same = simulate.compare(team, team, data.pos, projections, runs=50)
+    assert same.gain == 0 and same.a_wins == same.b_wins == 0
+    by = {p.player: p for p in projections}
+    guards = [p for p in by if data.pos[p] == "Guard" and p not in team]
+    worst = min((p for p in team if data.pos[p] == "Guard"), key=lambda p: by[p].fantasy)
+    better = replace(by[guards[0]], fantasy=60.0, ceiling=65.0)
+    swapped = [guards[0] if p == worst else p for p in team]
+    r = simulate.compare(team, swapped, data.pos, [p for p in projections
+                                                   if p.player != better.player] + [better],
+                         runs=100)
+    assert r.gain > 20 and r.b_wins > 0.95
+    with pytest.raises(ValueError, match="needs 4 guards"):
+        simulate.compare(team, [*team[:-1], guards[0]], data.pos, projections, runs=10)
+    client = TestClient(web.app, base_url="http://localhost")
+    assert "on average" in client.get(f"/simulate?out={worst}&b={guards[0]}").text
+    center = next(p for p in team if data.pos[p] == "Center")
+    assert "needs 4 guards" in client.get(f"/simulate?out={center}&b={guards[0]}").text
+    assert client.get("/simulate?out=nobody").status_code == 400
+
+
+def test_team_page_lists_players_with_filter_data(con, team):
+    client = TestClient(web.app, base_url="http://localhost")
+    page = client.get("/team").text
+    assert page.count("<tr data-code=") == len(load(con).player_lines)
+    assert 'data-turn="1"' in page and 'data-pos="Center"' in page
+    assert client.get("/static/elf.js").status_code == 200
+    assert web.person("MCCOLLUM JR, ERRICK") == "Errick McCollum Jr"
+    assert web.person("SHORTS, TJ") == "TJ Shorts"
+
+
+def test_chance_of_playing(con):
+    # In rounds 6-9 the coach leaves out one of the two reserve guards of AAA.
+    with con:
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG3' AND game IN "
+                    "(SELECT code FROM games WHERE round IN (6, 7, 8))")
+    data = load(con)
+    by = {p.player: p for p in project_round(data, 10)}
+    assert by["AAAG1"].play == pytest.approx(1.0)
+    assert by["AAAG1"].expected == pytest.approx(by["AAAG1"].fantasy)
+    rare = by["AAAG3"]
+    assert 0.3 < rare.play < 0.8 and rare.expected == pytest.approx(rare.fantasy * rare.play)
+
+    def play(player, **statuses):
+        changed = replace(data, statuses=statuses)
+        return {p.player: p.play for p in project_round(changed, 10)}[player]
+
+    # Only a missing regular at the same position opens the door.
+    assert play("AAAG3", AAAG1="out") > rare.play + 0.05
+    assert play("AAAG3", AAAC1="out") == pytest.approx(rare.play)
+    assert play("AAAG1", AAAG1="doubt") == pytest.approx(0.5)
+    sure = replace(data, confirmed=frozenset({"AAAG3"}))
+    assert {p.player: p.play for p in project_round(sure, 10)}["AAAG3"] == 1.0
+
+
+def test_injured_regular_keeps_the_role_on_return(con):
+    with con:
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG1' AND game IN "
+                    "(SELECT code FROM games WHERE round IN (6, 7, 8, 9))")
+    data = load(con)
+    back = replace(data, statuses={"AAAG1": "back"})
+    assert {p.player: p.play for p in project_round(back, 10)}["AAAG1"] == pytest.approx(1.0)
+    assert View(data).play_chance("AAAG1", "AAA") < 0.3
+    # Once back in the team, a regular counts as certain again.
+    with con:
+        con.execute("UPDATE player_lines SET secs=1800, pir=15 WHERE player='AAAG1' AND game IN "
+                    "(SELECT code FROM games WHERE round=9)")
+    assert View(load(con)).play_chance("AAAG1", "AAA") == pytest.approx(1.0)
+
+
+def test_key_players_and_stand_ins(con):
+    data = load(con)
+    rows = {x.player: x for x in impact.key_players(data, 10)}
+    assert "AAAG3" not in rows and rows["AAAC1"].thin and not rows["AAAG1"].thin
+    assert rows["AAAG1"].share > rows["AAAG2"].share
+    guard = rows["AAAG1"].stand_ins[0]
+    assert data.pos[guard.player] == "Guard" and guard.minutes[1] > guard.minutes[0]
+    assert "AAAG1" not in {x.player for x in impact.key_players(
+        replace(data, statuses={"AAAG1": "out"}), 10)}
+
+
+def test_cover_note_follows_the_missing_regular(con):
+    # AAAG1 sits out rounds 7 and 8, and AAAG3 plays only then.
+    sql = "(SELECT code FROM games WHERE round {})"
+    with con:
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG1' AND game IN "
+                    + sql.format("IN (7, 8)"))
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG3' AND game IN "
+                    + sql.format("NOT IN (7, 8)"))
+    data = load(con)
+    note = impact.covers(View(data))["AAAG3"]
+    assert (note.regular, note.rounds, note.state) == ("AAAG1", [7, 8], "back")
+    assert note.without == 15 and note.usual == 0
+    hurt = replace(data, statuses={"AAAG1": "out"})
+    assert impact.covers(View(hurt))["AAAG3"].state == "out"
+    assert "AAAF3" not in impact.covers(View(data))
+    page = TestClient(web.app, base_url="http://localhost").get("/").text
+    assert "was out, 0 otherwise; now back" in page
+
+
+def test_stand_in_loses_minutes_when_regular_is_back(con):
+    sql = "(SELECT code FROM games WHERE round {})"
+    with con:
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG1' AND game IN "
+                    + sql.format("IN (7, 8)"))
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG3' AND game IN "
+                    + sql.format("NOT IN (7, 8, 9)"))
+    data = load(con)
+
+    def minutes(**statuses):
+        changed = replace(data, statuses=statuses)
+        return {p.player: p.minutes for p in project_round(changed, 10)}["AAAG3"]
+
+    usual = View(data).covers("AAA")["AAAG3"].usual
+    assert minutes() == pytest.approx(15 - 0.3 * (15 - usual))
+    assert minutes(AAAG1="out") >= 15  # still covering
+    reasons = {p.player: p.reasons for p in project_round(data, 10)}["AAAG3"]
+    assert any("G1, AAA is back" in x for x in reasons)
+
+
+def test_leaving_the_injury_report(con, monkeypatch):
+    monkeypatch.setattr(injuries, "CLUBS", injuries.CLUBS | {"aaa": "AAA", "bbb": "BBB"})
+    with con:
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE game IN (SELECT code FROM games "
+                    "WHERE round IN (8, 9)) AND player IN ('AAAG1','AAAF1','AAAC1','AAAC2')")
+
+    def entry(name, status, note="knee", club="AAA"):
+        return injuries.Entry(club, name, status, note)
+
+    stay = [entry(f"{x} {t}", "Ready", club=t) for t in ("CCC", "DDD")
+            for x in ("G1", "G2", "G3", "F1", "F2", "F3")]
+    first = [entry("G1 AAA", "Out"), entry("F1 AAA", "Uncertain"),
+             entry("C1 AAA", "Uncertain", "DNP (coach's decision)"),
+             entry("C2 AAA", "Out", "Parted ways with the club"),
+             entry("G3 AAA", "Expected", "New signing", "BBB"), *stay]
+    injuries.store(con, first)
+    injuries.store(con, stay)
+    with con:  # the test games are in 2099, the report came after the last of them
+        con.execute("UPDATE cleared SET removed='2099-01-09T23:00:00Z'")
+    data = load(con)
+    # G3 played in the last round, so only the transfer is remembered.
+    assert data.statuses == {"AAAG1": "doubt", "AAAF1": "back", "AAAC2": "out"}
+    assert data.moved == {"AAAG3": "BBB"}
+    page = TestClient(web.app, base_url="http://localhost").get("/players").text
+    assert "No longer in the report" in page
+    raw = "SELECT COUNT(*) FROM injury_history WHERE raw='Removed'"
+    assert con.execute(raw).fetchone()[0] == 5
+    injuries.store(con, stay)  # nothing new: the conclusion stays
+    assert load(con).statuses == data.statuses
+    injuries.store(con, [entry("G1 AAA", "Out"), *stay])
+    assert load(con).statuses["AAAG1"] == "out"
+    # The club plays again: whoever did not appear is no longer assumed to be returning.
+    with con:
+        con.execute("UPDATE cleared SET removed='2099-01-08T00:00:00Z'")
+        con.execute("DELETE FROM player_lines WHERE player IN ('AAAF1','AAAC2') AND game IN "
+                    "(SELECT code FROM games WHERE round IN (8, 9))")
+    assert "AAAF1" not in load(con).statuses and load(con).statuses["AAAC2"] == "out"
+
+
+def test_changed_page_is_not_read_as_recoveries(con):
+    names = ("G1", "G2", "F1", "F2")
+    injuries.store(con, [injuries.Entry("AAA", f"{x} AAA", "Out", "knee") for x in names])
+    injuries.store(con, [injuries.Entry("AAA", "G1 AAA", "Out", "knee")])
+    assert con.execute("SELECT COUNT(*) FROM cleared").fetchone()[0] == 0
+
+
+def test_injury_report_is_frozen_before_the_round(con):
+    with con:  # AAA plays in the first turn, the other game is a day later
+        con.execute("UPDATE games SET utc='2099-01-11T19:00:00Z', local_date='2099-01-11' "
+                    "WHERE round=10 AND home!='AAA'")
+    add_game(con, 110, 11, "AAA", "BBB", played=False)
+    with con:
+        con.execute("UPDATE games SET utc='2099-01-15T19:00:00Z' WHERE round=11")
+    data = load(con)
+    first, second = data.round_games(10)
+
+    def report(raw, now):
+        with con:
+            injuries._keep(con, data, [(f"{t}G1", t, "doubt", raw, "") for t in
+                                       (first.home, second.home)], now)
+
+    def kept(rnd):
+        rows = con.execute("SELECT * FROM injury_history WHERE round=?", (rnd,))
+        return {r["club"]: (r["turn"], r["raw"]) for r in rows}
+
+    report("Uncertain", "2099-01-10T12:00:00Z")
+    report("Game-time", "2099-01-10T18:40:00Z")
+    frozen = {first.home: (1, "Game-time"), second.home: (2, "Game-time")}
+    assert kept(10) == frozen
+    report("Ready", "2099-01-11T12:00:00Z")  # between turns: already for the next round
+    assert kept(10) == frozen and set(kept(11).values()) == {(1, "Ready")}
+
+
+def test_new_coach_changes_role(con):
+    sql = "(SELECT code FROM games WHERE round {})"
+    with con:  # AAAG3 sits out until the new coach arrives in round 9, AAAG2 loses the place
+        con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG3' AND game IN "
+                    + sql.format("BETWEEN 5 AND 8"))
+        con.execute("UPDATE player_lines SET secs=300, pir=2 WHERE player='AAAG2' AND game IN "
+                    + sql.format("= 9"))
+    assert impact.new_roles(View(load(con))) == []  # no coach names
+
+    def coaches(old, new):
+        with con:
+            con.execute("DELETE FROM game_coaches")
+            con.execute("INSERT INTO game_coaches SELECT game, team, CASE WHEN game IN "
+                        + sql.format("= 9") + " THEN ? ELSE ? END FROM team_lines", (new, old))
+        return {x.player: x for x in impact.new_roles(View(load(con)))}
+
+    assert coaches("OLD, COACH", "OLD, COACH") == {}
+    found = coaches("OLD, COACH", "NEW, COACH")
+    assert set(found) == {"AAAG3", "AAAG2"}
+    gained = found["AAAG3"]
+    assert gained.up and (gained.round, gained.sat_out, gained.minutes) == (9, 4, [15])
+    assert not found["AAAG2"].up
+    out = replace(load(con), statuses={"AAAG2": "out"})
+    assert [x.player for x in impact.new_roles(View(out))] == ["AAAG3"]
+    page = TestClient(web.app, base_url="http://localhost").get("/").text
+    assert "New coach, new role" in page
+    with con:  # the head coach is back after one game: not a new coach
+        con.execute("UPDATE game_coaches SET name='NEW, COACH' WHERE game IN "
+                    + sql.format("= 5"))
+    assert impact.new_roles(View(load(con))) == []
+
+
+def test_older_box_does_not_bring_back_the_old_coach(con):
+    box = add_game(con, 120, 12, "AAA", "BBB")
+    old = add_game(con, 121, 11, "AAA", "CCC")
+    box["local"]["coach"], old["local"]["coach"] = {"name": "NEW, COACH"}, {"name": "OLD, COACH"}
+    store_box(con, 120, box)
+    store_box(con, 121, old)
+    name = "SELECT name FROM coaches WHERE team='AAA'"
+    assert con.execute(name).fetchone()["name"] == "NEW, COACH"
+
+
+def test_every_prediction_is_saved_before_the_round_and_graded_after(con, monkeypatch):
+    with con:  # AAAG3 has a first good game in round 9
+        con.execute("UPDATE player_lines SET pir=20 WHERE player='AAAG3' AND game IN "
+                    "(SELECT code FROM games WHERE round=9)")
+        con.executemany("INSERT OR REPLACE INTO fantasy (player, price, price_round) "
+                        "VALUES (?,?,?)", [(p, 5.0, 9) for p in load(con).names])
+    for rnd in (11, 12):
+        for i, (a, b) in enumerate(PAIRS[rnd % 3]):
+            add_game(con, 10 * rnd + i, rnd, TEAMS[a], TEAMS[b], played=False)
+    data = load(con)
+    service.snapshot(con, 10, project_round(data, 10))
+    service.snapshot_advice(con)
+    saved = {(r["kind"], r["key"]): json.loads(r["data"])
+             for r in con.execute("SELECT * FROM calls WHERE round=10")}
+    assert ("streak", "AAAG3") in saved and ("price", "AAAG3") in saved
+    before = [tuple(r) for r in con.execute("SELECT * FROM calls ORDER BY kind, key")]
+    calls.save(con, data, 10, "2100-01-01T00:00:00Z", "later")  # the round has started
+    assert before == [tuple(r) for r in con.execute("SELECT * FROM calls ORDER BY kind, key")]
+    assert calls.graded(con, data)[0] == []
+
+    for i, (a, b) in enumerate(PAIRS[1]):
+        add_game(con, 100 + i, 10, TEAMS[a], TEAMS[b], absent=("AAAG3",))
+    results, waiting = calls.graded(con, load(con))
+    got = {(r.kind, r.name): r for r in results}
+    assert got["price", "G3, AAA"].actual == pytest.approx(-0.1)  # did not play
+    assert got["points", "G3, AAA"].actual == 0 and waiting["price3"] > 0
+    assert len([r for r in results if r.kind == "win"]) == 2
+    assert not [r for r in results if r.kind == "streak"]  # needs three games
+    client = TestClient(web.app, base_url="http://localhost")
+    assert "too early" in client.get("/predictions").text
+    assert "Biggest misses" in client.get("/predictions?rnd=10").text
+    assert client.get("/predictions?rnd=3").status_code == 404
+    service.save_reports(con)
+    assert "Player points: n=" in service.review(con)
+
+    for rnd in (11, 12):
+        for i, (a, b) in enumerate(PAIRS[rnd % 3]):
+            add_game(con, 10 * rnd + i, rnd, TEAMS[a], TEAMS[b])
+    with con:
+        con.execute("UPDATE player_lines SET pir=20 WHERE player='AAAG3' AND game>=110")
+    streak = [r for r in calls.graded(con, load(con))[0] if r.kind == "streak"]
+    assert [r.actual for r in streak if r.name == "G3, AAA"] == [1.0]
+
+
+def test_conclusion_needs_enough_rounds_and_a_clear_difference():
+    def total(rounds, actual):
+        group = [calls.Result("minutes", r, "x", 20.0, actual + (i % 3 - 1) + r % 2, True, "")
+                 for r in range(rounds) for i in range(12)]
+        return next(t for t in calls.summary(group) if t.kind == "minutes")
+
+    assert total(3, 10.0).verdict == "too early"
+    assert total(8, 10.0).verdict == "we expect too much"
+    assert total(8, 19.5).verdict == "as expected"
+    assert total(8, 30.0).verdict == "we expect too little"
+
+
+def test_traits_of_good_picks_are_marked_and_followed(con):
+    projections = project_round(load(con), 10)
+    chosen = pick(projections)
+    assert chosen
+    lucky = chosen[0]
+    lucky.signals.append("rebounder")
+    assert set(upside(lucky)) >= {"boards"}
+    service.snapshot(con, 10, projections)
+    for i, (a, b) in enumerate(PAIRS[1]):
+        add_game(con, 100 + i, 10, TEAMS[a], TEAMS[b])
+    totals = {t.kind: t for t in calls.summary(*calls.graded(con, load(con)))}
+    assert (totals["boards"].n, totals["boards"].results[0].name) == (1, lucky.name)
+    assert totals["boards"].verdict == "too early"
+    group = [calls.Result("boards", r, "x", 10.0, 14.0 + i % 2, True, "")
+             for r in range(6) for i in range(5)]
+    assert calls.summary(group)[list(calls.KINDS).index("boards")].verdict == "worth more weight"
+    page = TestClient(web.app, base_url="http://localhost").get("/predictions").text
+    assert "What good picks share" in page
+
+
+def test_only_a_fresh_absence_gives_extra_upside(con):
+    def fresh(first, status=None):
+        with con:
+            con.execute("UPDATE player_lines SET secs=1500, pir=12 WHERE player='AAAG2'")
+            con.execute("UPDATE player_lines SET secs=0, pir=0 WHERE player='AAAG2' AND game IN "
+                        "(SELECT code FROM games WHERE round>=?)", (first,))
+            con.execute("DELETE FROM status")
+            if status:
+                con.execute("INSERT INTO status VALUES ('AAAG2',?,'','')", (status,))
+        p = next(p for p in project_round(load(con), 10) if p.player == "AAAG3")
+        return bool(p.openings), "opening" in upside(p)
+
+    assert fresh(9) == (True, True)
+    assert fresh(10, "out") == (True, True)
+    assert fresh(6) == (True, False)
+    assert fresh(10, "doubt") == (True, False)  # may still play
+
+
+def test_top_projections_need_no_signal_but_a_sure_place(con):
+    projections = project_round(load(con), 10)
+    first = max((p for p in projections if p.pos == "Guard"), key=lambda p: p.expected)
+    first.signals, first.average = [], first.fantasy + 5
+    assert first in top(projections) and first not in pick(projections)
+    keys = Counter((p.turn, p.pos) for p in top(projections))
+    assert max(keys.values()) <= 3
+    first.status = "doubt"
+    assert first not in top(projections)
+    first.status, first.play = "", 0.5
+    assert first not in top(projections)
+    service.snapshot(con, 10, project_round(load(con), 10))
+    service.snapshot_advice(con)
+    assert con.execute("SELECT COUNT(*) FROM calls WHERE kind='top'").fetchone()[0]
+    assert "Top projections" in TestClient(web.app, base_url="http://localhost").get("/").text

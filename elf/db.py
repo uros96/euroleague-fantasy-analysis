@@ -35,6 +35,14 @@ CREATE TABLE IF NOT EXISTS injuries (
     player TEXT PRIMARY KEY, club TEXT NOT NULL, status TEXT NOT NULL, raw TEXT NOT NULL,
     note TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS cleared (
+    player TEXT PRIMARY KEY, club TEXT NOT NULL, status TEXT NOT NULL, raw TEXT NOT NULL,
+    note TEXT NOT NULL, removed TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS injury_history (
+    round INTEGER, turn INTEGER, player TEXT, club TEXT NOT NULL, status TEXT NOT NULL,
+    raw TEXT NOT NULL, note TEXT NOT NULL, saved TEXT NOT NULL, PRIMARY KEY (round, turn, player)
+);
 CREATE TABLE IF NOT EXISTS predictions (
     round INTEGER, player TEXT, created TEXT NOT NULL, rank INTEGER, data TEXT NOT NULL,
     hidden INTEGER,
@@ -46,10 +54,17 @@ CREATE TABLE IF NOT EXISTS round_model (
 CREATE TABLE IF NOT EXISTS reports (
     round INTEGER PRIMARY KEY, saved TEXT NOT NULL, complete INTEGER NOT NULL, data TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS game_coaches (
+    game INTEGER, team TEXT, name TEXT NOT NULL, PRIMARY KEY (game, team)
+);
 CREATE TABLE IF NOT EXISTS coaches (team TEXT PRIMARY KEY, name TEXT, price REAL);
 CREATE TABLE IF NOT EXISTS squad (player TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS advice (
     round INTEGER PRIMARY KEY, created TEXT NOT NULL, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS details (
+    game INTEGER, player TEXT, started INTEGER NOT NULL, reb REAL, fga REAL, fg3a REAL, fg3m REAL,
+    PRIMARY KEY (game, player)
 );
 CREATE TABLE IF NOT EXISTS lineups (
     round INTEGER, turn INTEGER, source TEXT NOT NULL, saved TEXT NOT NULL, data TEXT NOT NULL,
@@ -58,6 +73,10 @@ CREATE TABLE IF NOT EXISTS lineups (
 CREATE TABLE IF NOT EXISTS price_history (
     round INTEGER, kind TEXT, code TEXT, pos TEXT, price REAL, source TEXT NOT NULL,
     saved TEXT NOT NULL, PRIMARY KEY (round, kind, code)
+);
+CREATE TABLE IF NOT EXISTS calls (
+    round INTEGER, kind TEXT, key TEXT, shown INTEGER NOT NULL, made TEXT NOT NULL,
+    version TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (round, kind, key)
 );
 CREATE TABLE IF NOT EXISTS notes (round INTEGER PRIMARY KEY, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

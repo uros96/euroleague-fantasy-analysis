@@ -19,7 +19,7 @@ elf = "elf.cli:main"
 packages = ["elf"]
 
 [tool.setuptools.package-data]
-elf = ["templates/*.html"]
+elf = ["templates/*.html", "static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

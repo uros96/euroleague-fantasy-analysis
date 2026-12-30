@@ -6,12 +6,19 @@ from dataclasses import dataclass, field
 
 from .coach import rank_coaches
 from .db import get_meta, set_meta
-from .model import POSITIONS, STATUSES, Data, Params, Projection, project_round
+from .model import (
+    DOUBT_CHANCE,
+    POSITIONS,
+    STATUSES,
+    Data,
+    Params,
+    Projection,
+    project_round,
+)
 
 SLOTS = {"Guard": 4, "Forward": 4, "Center": 2}
 FORMATIONS = ((2, 2, 1), (1, 2, 2), (2, 1, 2), (1, 3, 1), (3, 1, 1))
 WEIGHTS = (1.0, 0.5, 0.25)  # a trade pays off in later rounds too, but less and less
-DOUBT_CHANCE = 0.5
 MIN_GAIN = 1.0  # a trade must bring at least this many points per round
 MAX_SAME_CLUB = 6
 BEAM = 14
@@ -60,6 +67,9 @@ class Plan:
     gain: float = 0.0
     bank_after: float = 0.0
     problems: list[str] = field(default_factory=list)
+    players: list[str] = field(default_factory=list)  # the whole squad after the trades
+    coach: str = ""
+    steps: list[tuple[int, float]] = field(default_factory=list)  # trades used and total gain
 
 
 def get_squad(con: sqlite3.Connection) -> Squad:
@@ -103,12 +113,12 @@ def lineup_value(values: dict[str, list[float]]) -> float:
     return best
 
 
-class _Values:
+class Values:
     """Expected points of players and coaches in the coming rounds."""
 
-    def __init__(self, data: Data, rnd: int, params: Params | None):
+    def __init__(self, data: Data, rnd: int, params: Params | None, horizon: int = len(WEIGHTS)):
         last = max((g.round for g in data.games), default=rnd)
-        rounds = [r for r in range(rnd, rnd + len(WEIGHTS)) if r <= last]
+        rounds = [r for r in range(rnd, rnd + horizon) if r <= last]
         total = sum(WEIGHTS[: len(rounds)])
         self.weights = [w / total for w in WEIGHTS[: len(rounds)]]
         self.now: dict[str, Projection] = {}
@@ -118,10 +128,10 @@ class _Values:
             projections = project_round(data, r, params=params)
             if i == 0:
                 self.now = {p.player: p for p in projections}
-            chance = DOUBT_CHANCE if i == 0 else 1.0
+            # A doubt is about this round only; later the usual role applies again.
             self.players.append({
-                p.player: p.fantasy * (chance if p.status == "doubt" else 1.0)
-                for p in projections
+                p.player: p.fantasy * min(1.0, p.play / DOUBT_CHANCE)
+                if i and p.status == "doubt" else p.expected for p in projections
             })
             self.coaches.append({c.team: c.expected for c in rank_coaches(data, r)})
 
@@ -141,7 +151,7 @@ class _Values:
         return total
 
 
-def _judge(data: Data, code: str, values: _Values) -> tuple[str, list[str]]:
+def _judge(data: Data, code: str, values: Values) -> tuple[str, list[str]]:
     """Replace, consider or keep, with reasons."""
     p = values.now.get(code)
     if p is None:
@@ -152,6 +162,8 @@ def _judge(data: Data, code: str, values: _Values) -> tuple[str, list[str]]:
         doubts.append("Doubtful for this round")
     if p.missed:
         doubts.append(f"Games missed in a row: {p.missed}")
+    if p.play < 0.8 and p.status != "doubt":
+        doubts.append(f"Not used in every game: {100 * p.play:.0f}% chance of playing")
     if p.minutes < 12:
         doubts.append(f"Low minutes: about {p.minutes:.0f} min")
     if p.d_l5 <= 0.90 and p.d_season <= 0.95:
@@ -171,7 +183,7 @@ def plan(
     limit : int
         Number of trades allowed; changing the coach counts as one.
     """
-    squad, result, values = get_squad(con), Plan(rnd), _Values(data, rnd, params)
+    squad, result, values = get_squad(con), Plan(rnd), Values(data, rnd, params)
     owned = [p for p in squad.players if p in data.pos]
     if not owned:
         return result
@@ -208,7 +220,7 @@ def plan(
 
 
 def _search(
-    data: Data, squad: Squad, owned: frozenset[str], values: _Values,
+    data: Data, squad: Squad, owned: frozenset[str], values: Values,
     price: dict[str, float | None], cprice: dict[str, float], limit: int, result: Plan,
 ) -> None:
     """Beam search with a limited number of states; the budget is checked for the whole package."""
@@ -262,15 +274,27 @@ def _search(
             chosen = state
     _, players, coach, result.bank_after = chosen
     result.gain = chosen[0] - base
+    # What each number of trades would bring, so the user can hold some back.
+    result.steps = [(n, state[0] - base) for n, state in enumerate(best) if n]
+    result.players, result.coach = sorted(players), coach
+    result.swaps = swaps(data, squad, players, coach, values, price, cprice)
+
+
+def swaps(
+    data: Data, squad: Squad, players: frozenset[str], coach: str, values: Values,
+    price: dict[str, float | None], cprice: dict[str, float],
+) -> list[Swap]:
+    """Trades that turn the saved team into ``players`` and ``coach``, best first."""
+    owned, result = frozenset(p for p in squad.players if p in data.pos), []
     for pos in POSITIONS:
         outs = sorted((p for p in owned - players if data.pos[p] == pos), key=values.player)
         ins = sorted((p for p in players - owned if data.pos[p] == pos), key=values.player)
-        result.swaps += [
+        result += [
             Swap(pos, o, i, values.player(i) - values.player(o), price[i] - price[o])
             for o, i in zip(outs, ins, strict=True)
         ]
     if coach != squad.coach:
-        result.swaps.append(Swap("Coach", squad.coach, coach,
-                                 values.coach(coach) - values.coach(squad.coach),
-                                 cprice[coach] - cprice[squad.coach]))
-    result.swaps.sort(key=lambda s: -s.gain)
+        result.append(Swap("Coach", squad.coach, coach,
+                           values.coach(coach) - values.coach(squad.coach),
+                           cprice[coach] - cprice[squad.coach]))
+    return sorted(result, key=lambda s: -s.gain)

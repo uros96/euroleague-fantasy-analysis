@@ -6,13 +6,13 @@ import json
 import os
 import sqlite3
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 
-from . import captain, lineup, squad
+from . import calls, captain, lineup, risers, squad
 from .backtest import HIT_MARGIN
 from .coach import actual_points, rank_coaches
 from .db import get_meta, set_meta
@@ -48,7 +48,9 @@ def now_utc() -> str:
 
 def get_params(con: sqlite3.Connection) -> Params:
     """Saved model parameters, or the defaults."""
-    return Params(**json.loads(get_meta(con, "params", "{}")))
+    known = {f.name for f in fields(Params)}  # older versions may have saved others
+    saved = json.loads(get_meta(con, "params", "{}"))
+    return Params(**{k: v for k, v in saved.items() if k in known})
 
 
 def save_params(con: sqlite3.Connection, params: Params) -> None:
@@ -132,6 +134,7 @@ def snapshot_advice(con: sqlite3.Connection) -> None:
     with con:
         con.execute("INSERT OR REPLACE INTO advice VALUES (?,?,?)",
                     (rnd, now_utc(), json.dumps(content)))
+    calls.save(con, data, rnd, now_utc(), MODEL_VERSION, get_params(con))
 
 
 def _grade_advice(con: sqlite3.Connection, data: Data, rnd: int) -> dict | None:
@@ -241,7 +244,7 @@ def report(con: sqlite3.Connection, data: Data, rnd: int) -> dict:
         accuracy[key] = sum(errors) / len(errors) if errors else 0.0
     model = con.execute("SELECT * FROM round_model WHERE round=?", (rnd,)).fetchone()
     signals = {}
-    for name in ("matchup", "role", "minutes", "pace", "cheap"):
+    for name in ("matchup", "role", "minutes", "pace", "cheap", "rebounder", "cold3"):
         group = [i for i in pool if name in i["p"].signals and i["minutes"]]
         if group:
             signals[name] = (sum(i["hit"] for i in group), len(group),
@@ -340,6 +343,8 @@ def review(con: sqlite3.Connection) -> str:
             f"average; MAE model {v['model']:.2f}, L5 {v['l5']:.2f}, L10 {v['l10']:.2f}; "
             f"aces 15+ {v['hidden_hits']}/{v['hidden']}"
         )
+    lines = calls.text(calls.summary(*calls.graded(con, load(con))))
+    out += ["\n# Every type of prediction, expected versus actual", *lines]
     for r in reversed(reports):
         state = "" if r["complete"] else " (incomplete)"
         out.append(f"\n# Round {r['round']}{state}, v{r['version'] or '?'}")
@@ -581,7 +586,7 @@ def picks_message(rnd: int, picks: list[Projection], aces: list[Projection]) -> 
             price = f", {p.price:.1f} cr" if p.price is not None else ""
             out.append(
                 f"• {p.name} ({p.team}, {p.pos.lower()}{price}) vs {p.opp}: "
-                f"~{p.fantasy:.0f} ({max(p.floor, 0):.0f}–{p.ceiling:.0f}). {p.reasons[0]}"
+                f"~{p.expected:.0f} ({max(p.floor, 0):.0f}–{p.ceiling:.0f}). {p.reasons[0]}"
             )
     if aces:
         out.append("\nHidden aces")
@@ -806,6 +811,22 @@ def report_message(r: dict) -> str:
     return "\n".join(out)
 
 
+def breakout_message(data: Data, found: list[risers.Breakout]) -> str:
+    """Message text about cheap players who have just had a big game."""
+    out = ["Big game from a cheap player, look before the next trade window"]
+    for x in found:
+        kind = "first big game" if x.first else "had one before"
+        shooter = ", shoots a lot" if x.shots >= risers.SHOOTER else ""
+        out.append(f"• {data.names[x.player]} ({x.team}, {x.price:.1f} cr): {x.points:.0f} points "
+                   f"in {x.minutes:.0f} min, average before {x.average:.1f}; {kind}{shooter}")
+        if x.recent > 1:
+            out.append(f"  {x.recent} good games in the last 3")
+        for g in x.ahead[:1]:
+            out.append(f"  Next: {'vs' if g.home else 'at'} {g.opp}, {g.verdict} matchup "
+                       f"(win chance {g.win:.0%}, allows {x.pos.lower()}s {g.allowed - 1:+.0%})")
+    return "\n".join(out)
+
+
 def telegram(text: str) -> bool:
     """Send a message if ELF_TELEGRAM_TOKEN and ELF_TELEGRAM_CHAT are set."""
     token, chat = os.environ.get("ELF_TELEGRAM_TOKEN"), os.environ.get("ELF_TELEGRAM_CHAT")
@@ -847,6 +868,13 @@ def notify(con: sqlite3.Connection) -> list[str]:
         if mark != get_meta(con, "sent_lineup") and telegram(lineup_message(con, data)):
             set_meta(con, "sent_lineup", mark)
             sent.append("lineup")
+    known = set(json.loads(get_meta(con, "sent_breakouts", "[]")))
+    fresh = [x for x in risers.breakouts(data, trade_round(data))
+             if f"{x.round}:{x.player}" not in known]
+    if fresh and telegram(breakout_message(data, fresh)):
+        known |= {f"{x.round}:{x.player}" for x in fresh}
+        set_meta(con, "sent_breakouts", json.dumps(sorted(known)))
+        sent.append("breakouts")
     last = max(data.finished_rounds(), default=0)
     has_saved = con.execute("SELECT 1 FROM predictions WHERE round=?", (last,)).fetchone()
     if has_saved and get_meta(con, "sent_report") != str(last):

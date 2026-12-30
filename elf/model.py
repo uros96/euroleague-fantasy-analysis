@@ -10,13 +10,26 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, field, replace
 
 # Bump on every change to the maths or the pick criteria and note the reason in ALGORITHM_LOG.md.
-MODEL_VERSION = "1.2"
+MODEL_VERSION = "1.6"
 POSITIONS = ("Guard", "Forward", "Center")
+MIN_PRICE = 4.0  # the game never goes below this
+FRESH = 2  # missed games after which an absent teammate is no longer news
+SURE_PLAY = 0.85  # from this chance of appearing a player counts as certain to play
+DNP_DROP = 0.1  # price lost for a round the player sits out
 MAX_MINUTES = 30.0  # upper limit for minutes gained through redistribution
 WIN_BONUS = 0.1
 STATUSES = {"out": "out", "doubt": "doubtful", "back": "returning"}
 SMALL_ROLE = 15.0  # average minutes up to which a role counts as "small"
 BOOM = 15.0  # fantasy points that count as a breakout game
+PLAY_HALF_LIFE = 1.0  # games; the latest ones say the most about who the coach uses
+PLAY_PRIOR = 0.5  # weight of the season share next to the recent games
+OPENING_ODDS = 2.0  # odds of appearing double when a regular at the same position is newly out
+OPENING_MINUTES = 14.0  # who counts as such a regular
+DOUBT_CHANCE = 0.5
+REGULAR_MINUTES = 14.0  # whose absence can explain a teammate's minutes
+COVER_WINDOW = 5  # latest team games in which an absence still matters
+COVER_GAIN = 6.0  # extra minutes that count as covering for someone
+COVER_CUT = 0.3  # how far a stand-in goes back to the usual minutes once the regular is back
 BOOM_MINUTES = 21.0  # average minutes small-role players got when they broke out
 
 
@@ -26,11 +39,13 @@ class Params:
 
     minutes_half_life: float = 8.0  # about 10 games in practice; shorter is worse in the backtest
     absence_half_life: float = 3.0  # how quickly teammates take over an absent player's minutes
+    home_edge: float = 0.4  # fantasy points added at home and taken off away
+    missed_penalty: float = 1.3  # after missing the team's last game
     absence_share: float = 0.25  # share of the absent player's minutes that heirs really get
     rate_half_life: float = 12.0
     rate_prior_minutes: float = 100.0
     defense_prior_games: float = 8.0
-    defense_weight: float = 1.0
+    defense_weight: float = 0.5
     pace_weight: float = 1.0
 
 
@@ -94,6 +109,9 @@ class Data:
     prices: dict[str, tuple[float, int]]
     statuses: dict[str, str]
     moved: dict[str, str] = field(default_factory=dict)  # player -> new club
+    details: dict[tuple[int, str], dict] = field(default_factory=dict)  # (game, player)
+    confirmed: frozenset[str] = frozenset()  # players the user marked as playing
+    coaches: dict[tuple[int, str], str] = field(default_factory=dict)  # (game, team) -> name
 
     def round_games(self, rnd: int) -> list[Game]:
         """Games of one round, by tip-off time."""
@@ -124,12 +142,18 @@ class Data:
         if player not in self.prices:
             return None
         price, since = self.prices[player]
+        lines = self.player_lines.get(player, [])
         by_round: dict[int, float] = defaultdict(float)
-        for line in self.player_lines.get(player, []):
-            by_round[line.round] += line.fantasy
+        for line in lines:
+            if line.minutes > 0:
+                by_round[line.round] += line.fantasy
         for rnd in self.finished_rounds():
-            if rnd > since:
-                price = round(price + (by_round[rnd] - 1.1 * price) / 25, 1)
+            if rnd <= since or not lines:
+                continue
+            if rnd in by_round:
+                price = max(MIN_PRICE, round(price + (by_round[rnd] - 1.1 * price) / 25, 1))
+            elif any(x.round == rnd for x in self.team_lines.get(lines[-1].team, [])):
+                price = max(MIN_PRICE, round(price - DNP_DROP, 1))  # the club played without him
         return price
 
 
@@ -175,8 +199,25 @@ def load(con: sqlite3.Connection) -> Data:
     reported = con.execute("SELECT * FROM injuries").fetchall()
     # Manual entry takes priority; "ok" means the player plays regardless of the report.
     statuses = {r["player"]: r["status"] for r in reported}
-    statuses |= {r["player"]: r["status"] for r in con.execute("SELECT * FROM status")}
+    manual = {r["player"]: r["status"] for r in con.execute("SELECT * FROM status")}
+    statuses |= manual
+    moved = {r["player"]: r["club"] for r in reported}
+    listed = set(moved)
+    for r in con.execute("SELECT * FROM cleared"):
+        p, club = r["player"], r["club"]
+        if p in listed or p not in player_lines or player_lines[p][-1].utc > r["removed"]:
+            continue  # listed again, or has had a game since
+        moved[p] = club
+        # If the club has played without the player, being off the report meant nothing.
+        waiting = not any(x.utc > r["removed"] for x in team_lines.get(club, []))
+        if r["status"] and (waiting or r["status"] == "out"):
+            statuses.setdefault(p, r["status"])
+    details = {(r["game"], r["player"]): dict(r) for r in con.execute("SELECT * FROM details")}
+    coaches = {(r["game"], r["team"]): r["name"]
+               for r in con.execute("SELECT * FROM game_coaches WHERE name!=''")}
     return Data(
+        details=details,
+        coaches=coaches,
         games=games,
         teams={r["code"]: r["name"] for r in con.execute("SELECT * FROM teams")},
         team_lines=dict(team_lines),
@@ -185,9 +226,9 @@ def load(con: sqlite3.Connection) -> Data:
         pos=pos,
         prices=prices,
         statuses={p: s for p, s in statuses.items() if s != "ok"},
+        confirmed=frozenset(p for p, s in manual.items() if s == "ok"),
         moved={
-            r["player"]: r["club"] for r in reported
-            if r["player"] in last_team and last_team[r["player"]] != r["club"]
+            p: club for p, club in moved.items() if p in last_team and last_team[p] != club
         },
     )
 
@@ -242,12 +283,31 @@ class Projection:
     l10: float | None = None  # average PIR over the last 10
     season_minutes: float = 0.0
     openings: list[str] = field(default_factory=list)  # who ahead of the player is not playing
+    fresh: list[str] = field(default_factory=list)  # openings at most FRESH games old
     potential: float = 0.0  # points if the player got BOOM_MINUTES minutes
     trend: float | None = None  # L3 minus L10; informational only, not used in the projection
+    play: float = 1.0  # chance of appearing at all; ``fantasy`` assumes the player does
+
+    @property
+    def expected(self) -> float:
+        """Points to count on: the projection times the chance of appearing."""
+        return self.fantasy * self.play
 
     def to_dict(self) -> dict:
         """Form stored in the database."""
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class Cover:
+    """Minutes a player got while a regular at the same position was out."""
+
+    player: str
+    regular: str
+    rounds: list[int]  # which of the latest rounds the regular missed
+    without: float  # average minutes in those rounds
+    usual: float  # average minutes when the regular plays, counting games sat out
+    state: str  # the regular is "back", "doubt" or "out"
 
 
 class View:
@@ -276,7 +336,13 @@ class View:
         for p, ls in self.player_lines.items():
             self.rosters[data.moved.get(p, ls[-1].team)].append(p)
         self.pos_rate = self._position_rates()
+        self.lineups: dict[tuple[int, str], list[str]] = defaultdict(list)
+        for p, ls in self.player_lines.items():
+            for x in ls:
+                self.lineups[(x.game, x.team)].append(p)
+        self._weak_boards: set[str] | None = None
         self._factors: dict[tuple[str, str, int, bool], float] = {}
+        self._covers: dict[str, list[Cover]] = {}
 
     def _position_rates(self) -> dict[str, float]:
         pir, mins = defaultdict(float), defaultdict(float)
@@ -362,6 +428,81 @@ class View:
         on = [self.minutes.get((x.game, player), 0) > 0 for x in games]
         return sum(a for a, o in zip(w, on, strict=True) if o) / sum(w) if w else 0.0
 
+    def play_chance(self, player: str, team: str, opening: bool = False) -> float:
+        """Chance that the coach uses the player, from how often they have appeared lately.
+
+        Parameters
+        ----------
+        opening : bool
+            A regular at the same position is newly out, which doubles the odds.
+        """
+        if player in self.data.confirmed:
+            return 1.0
+        # After a transfer only the games for the previous club say anything.
+        club = team if player not in self.data.moved else self.player_lines[player][-1].team
+        on = [self.minutes.get((x.game, player), 0) > 0 for x in self.team_lines.get(club, [])]
+        on = on[next((i for i, o in enumerate(on) if o), len(on)):]
+        status = self.data.statuses.get(player)
+        if status in ("doubt", "back"):
+            # The latest absence is an injury, so the role before it is what counts.
+            while on and not on[-1]:
+                on.pop()
+            role = sum(on) / len(on) if on else 0.0
+            return role * (DOUBT_CHANCE if status == "doubt" else 1.0)
+        if not on:
+            return 0.0
+        w = _decayed([0.0] * len(on), PLAY_HALF_LIFE)
+        season = sum(on) / len(on)
+        recent = sum(a for a, o in zip(w, on, strict=True) if o)
+        chance = (recent + PLAY_PRIOR * season) / (sum(w) + PLAY_PRIOR)
+        base = self.base_minutes(player)
+        if on[-1]:
+            # A regular who is back was injured or rested, so the absence says nothing.
+            chance += (1 - chance) * min(max((base - 18) / 2, 0.0), 1.0)
+        # Someone used only for a few minutes is the first one left out.
+        chance *= min(1.0, 0.5 + 0.05 * base)
+        if opening:
+            chance = chance * OPENING_ODDS / (1 - chance + chance * OPENING_ODDS)
+        return chance
+
+    def covers(self, team: str) -> dict[str, Cover]:
+        """Players of a team whose recent minutes came while a regular was out."""
+        if team not in self._covers:
+            self._covers[team] = self._find_covers(team)
+        result: dict[str, Cover] = {}
+        for c in self._covers[team]:
+            status = self.data.statuses.get(c.regular)
+            c = replace(c, state=status) if status in STATUSES else c
+            old = result.get(c.player)
+            if old is None or c.without - c.usual > old.without - old.usual:
+                result[c.player] = c
+        return result
+
+    def _find_covers(self, team: str) -> list[Cover]:
+        """All such pairs, judged only from who played; statuses are applied later."""
+        games, roster, result = self.team_lines.get(team, []), self.rosters[team], []
+
+        def average(player: str, part: list[TeamLine]) -> float:
+            return _mean([self.minutes.get((x.game, player), 0) for x in part])
+
+        for q in roster:
+            on = [self.minutes.get((x.game, q), 0) > 0 for x in games]
+            if True not in on or self.base_minutes(q) < REGULAR_MINUTES:
+                continue
+            present = [x for x, o in zip(games, on, strict=True) if o]
+            first = max(on.index(True), len(games) - COVER_WINDOW)  # not yet in the team before
+            absent = [x for x, o in zip(games[first:], on[first:], strict=True) if not o]
+            if len(absent) < 2 or len(present) < 3:
+                continue
+            for p in roster:
+                if p == q or self.data.pos[p] != self.data.pos[q]:
+                    continue
+                without, usual = average(p, absent), average(p, present)
+                if without >= 10 and without - usual >= COVER_GAIN:
+                    result.append(Cover(p, q, [x.round for x in absent], without, usual,
+                                        "back" if on[-1] else "out"))
+        return result
+
     def redistribute(
         self, team: str, absent: list[str], returning: list[str]
     ) -> tuple[dict[str, float], dict[str, dict[str, float]]]:
@@ -374,8 +515,14 @@ class View:
         """
         active = [p for p in self.rosters[team] if p not in absent]
         minutes = {p: self.base_minutes(p) for p in active if self.missed(p, team) < 2}
-        base = dict(minutes)
         source: dict[str, dict[str, float]] = defaultdict(dict)
+        for p, c in self.covers(team).items():
+            # Someone only now returning is handled at the end.
+            if c.state == "back" and p in minutes and c.regular not in (*absent, *returning):
+                loss = COVER_CUT * max(minutes[p] - c.usual, 0.0)
+                minutes[p] -= loss
+                source[p][c.regular] = -loss
+        base = dict(minutes)
         for out in absent:
             pool = self.base_minutes(out) * self.played_share(out, team)
             pool *= self.params.absence_share
@@ -436,6 +583,44 @@ class View:
         ss = sum((v - mean) ** 2 for v in values)
         return math.sqrt((ss + 10 * typical**2) / (max(len(values) - 1, 0) + 10))
 
+    def weak_rebounding(self) -> set[str]:
+        """The five teams whose opponents collect the most rebounds."""
+        if self._weak_boards is None:
+            allowed: dict[str, list[float]] = defaultdict(list)
+            for team, lines in self.team_lines.items():
+                for x in lines:
+                    reb = [self.data.details[(x.game, p)]["reb"]
+                           for p in self.lineups.get((x.game, x.opp), [])
+                           if (x.game, p) in self.data.details]
+                    if reb:
+                        allowed[team].append(sum(reb))
+            top = sorted(allowed, key=lambda t: -_mean(allowed[t]))[:5]
+            self._weak_boards = set(top)
+        return self._weak_boards
+
+    def extra_signals(self, p: "Projection") -> list[tuple[str, str]]:
+        """Signals that are only tracked, they do not change the projection or the picks."""
+        ls = [x for x in self.player_lines[p.player] if x.minutes > 0]
+        rows = [(x, self.data.details.get((x.game, p.player))) for x in ls]
+        rows = [(x, d) for x, d in rows if d]
+        if len(rows) < 5:
+            return []
+        result = []
+        reb30 = 30 * sum(d["reb"] for _, d in rows) / sum(x.minutes for x, _ in rows)
+        if reb30 >= 7 and p.opp in self.weak_rebounding():
+            result.append(("rebounder", f"Rebounder against weak rebounding: {reb30:.1f} per 30"))
+
+        def accuracy(part: list) -> tuple[float, float]:
+            tried = sum(d["fg3a"] for _, d in part)
+            return (sum(d["fg3m"] for _, d in part) / tried if tried else 0.0), tried
+
+        (season, threes), (recent, tried) = accuracy(rows), accuracy(rows[-3:])
+        shots = sum(d["fga"] for _, d in rows)
+        if tried and shots and threes / shots >= 0.5 and recent <= season - 0.10:
+            result.append(("cold3", f"Caution, cold from three: {recent:.0%} in the last 3, "
+                                    f"season {season:.0%}"))
+        return result
+
     def project(self, player: str, game: Game, turn: int, minutes: float) -> Projection:
         """One player's projection for a given game and minutes."""
         d, prm = self.data, self.params
@@ -450,7 +635,10 @@ class View:
         pace = 1 + (self.expected_pace(team, opp) / self.pace(team) - 1) * prm.pace_weight
         rate = self.rate(player)
         win = self.win_probability(team, opp, home)
-        pir = rate * minutes * defense * pace
+        missed = self.missed(player, team)
+        bonus = prm.home_edge if home else -prm.home_edge
+        bonus -= prm.missed_penalty if missed else 0.0
+        pir = rate * minutes * defense * pace + bonus / (1 + WIN_BONUS * win)
         fantasy = pir * (1 + WIN_BONUS * win)
         sd = self._spread(ls, fantasy)
         recent = [x.minutes for x in ls[-8:]]
@@ -459,7 +647,6 @@ class View:
             math.sqrt(_mean([(m - mean_min) ** 2 for m in recent])) / mean_min if mean_min else 1.0
         )
         base = self.base_minutes(player)
-        missed = self.missed(player, team)
         points = (len(ls) >= 8) + (cv < 0.25) + (mean_min >= 15) - (abs(minutes - base) >= 4)
         points -= 2 * (missed > 0) + 3 * (d.statuses.get(player) in ("doubt", "back"))
         return Projection(
@@ -522,13 +709,20 @@ def _project_team(view: View, g: Game, team: str, turn: int) -> list[Projection]
     minutes, source = view.redistribute(team, absent, returning)
     for p in doubtful + returning:
         minutes.setdefault(p, view.base_minutes(p))
+    opened = {
+        data.pos[q] for q in absent
+        if view.base_minutes(q) >= OPENING_MINUTES
+        and view.missed(q, view.player_lines[q][-1].team) == 0
+    }
     result = []
     for p, mins in minutes.items():
         if mins <= 0:
             continue
         proj = view.project(p, g, turn, mins)
+        proj.play = view.play_chance(p, team, data.pos[p] in opened)
         _add_signals(view, proj, source.get(p, {}))
         proj.openings = _openings(view, team, p, absent)
+        proj.fresh = _openings(view, team, p, absent, FRESH)
         result.append(proj)
     # Both variants for doubtful players: the main projection assumes they play, this is the other.
     for q in doubtful:
@@ -544,20 +738,22 @@ def _project_team(view: View, g: Game, team: str, turn: int) -> list[Projection]
     return result
 
 
-def _openings(view: View, team: str, player: str, absent: list[str]) -> list[str]:
-    """Rotation players at the same position who are not playing and so leave room."""
+def _openings(view: View, team: str, player: str, absent: list[str], limit: int = 6) -> list[str]:
+    """Rotation players at the same position who are not playing and so leave room.
+
+    After ``limit`` missed games the rotation has settled, so it is no longer a new opening.
+    """
     data, result = view.data, []
     for q in dict.fromkeys([*absent, *view.rosters[team]]):
         if q == player or data.pos[q] != data.pos[player] or view.base_minutes(q) < 18:
             continue
         missed = view.missed(q, team)
         if q in absent:
-            # After a long absence the rotation has settled, so it is no longer a new opening.
-            if missed <= 6:
+            if missed <= limit:
                 result.append(f"{data.names[q]} {'has left' if q in data.moved else 'is out'}")
-        elif data.statuses.get(q) == "doubt":
+        elif data.statuses.get(q) == "doubt" and limit > FRESH:  # may still play
             result.append(f"{data.names[q]} is doubtful")
-        elif q not in data.statuses and 1 <= missed <= 6:
+        elif q not in data.statuses and 1 <= missed <= limit:
             result.append(f"{data.names[q]} missed {missed}")
     return result
 
@@ -568,7 +764,7 @@ def small_role(p: Projection) -> bool:
 
 
 def hidden_aces(projections: list[Projection], limit: int = 12) -> list[Projection]:
-    """Small role but high PIR per minute (top third), ordered by potential.
+    """Small role but high PIR per minute (top third), by potential times the chance of playing.
 
     An opening is only a label: in the backtest it did not raise the chance of a breakout.
     """
@@ -577,7 +773,7 @@ def hidden_aces(projections: list[Projection], limit: int = 12) -> list[Projecti
         return []
     threshold = sorted(p.rate for p in small)[int(len(small) * 2 / 3)]
     good = [p for p in small if p.rate >= threshold and p.status not in ("out", "doubt")]
-    return sorted(good, key=lambda p: -p.potential)[:limit]
+    return sorted(good, key=lambda p: -p.potential * p.play)[:limit]
 
 
 def _add_signals(view: View, p: Projection, source: dict[str, float]) -> None:
@@ -586,6 +782,9 @@ def _add_signals(view: View, p: Projection, source: dict[str, float]) -> None:
     opp = view.data.teams.get(p.opp, p.opp)
     gained = {q: m for q, m in source.items() if m > 0}
     lost = {q: -m for q, m in source.items() if m < 0}
+    for signal, reason in view.extra_signals(p):
+        p.signals.append(signal)
+        p.reasons.append(reason)
     if p.d_l5 >= 1.10 and p.d_season >= 1.05:
         p.signals.append("matchup")
         p.reasons.append(
@@ -608,7 +807,8 @@ def _add_signals(view: View, p: Projection, source: dict[str, float]) -> None:
         p.reasons.append(f"Cheap option: {p.price:.1f} cr")
     if sum(lost.values()) >= 2:
         who = ", ".join(names[q] for q in lost)
-        p.reasons.append(f"Caution, {who} returning (−{sum(lost.values()):.0f} min)")
+        be = "is" if len(lost) == 1 else "are"
+        p.reasons.append(f"Caution, {who} {be} back (−{sum(lost.values()):.0f} min)")
     if p.missed:
         p.reasons.append(f"Caution, games missed in a row: {p.missed}")
     if p.status:
@@ -637,6 +837,32 @@ def pick(projections: list[Projection], per_pos: int = 5) -> list[Projection]:
     return result
 
 
+def upside(p: Projection) -> dict[str, str]:
+    """What good picks have had in common, with a reason. Not used in the projection."""
+    found = {}
+    if "rebounder" in p.signals:
+        found["boards"] = "a rebounder against a team that rebounds poorly"
+    if p.fresh:
+        found["opening"] = "; ".join(p.fresh)
+    return found
+
+
+def top(projections: list[Projection], per_pos: int = 3) -> list[Projection]:
+    """The players to rely on: most expected points per position and turn, signal or not.
+
+    Anyone listed as doubtful or returning, or unlikely to play, is left out.
+    """
+    counts: dict[tuple[int, str], int] = defaultdict(int)
+    result = []
+    for p in sorted(projections, key=lambda p: (p.turn, -p.expected)):
+        if p.status or p.play < SURE_PLAY:
+            continue
+        if counts[p.turn, p.pos] < per_pos:
+            counts[p.turn, p.pos] += 1
+            result.append(p)
+    return result
+
+
 def without_statuses(data: Data) -> Data:
     """Copy without today's statuses, transfers and prices (they do not apply to past rounds)."""
-    return replace(data, statuses={}, moved={}, prices={})
+    return replace(data, statuses={}, moved={}, prices={}, confirmed=frozenset())

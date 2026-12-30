@@ -36,7 +36,7 @@ def eligible(projections: list[Projection]) -> list[Projection]:
     """Players certain to play, best projection first."""
     fit = [p for p in projections
            if p.status not in ("out", "doubt") and not p.missed and p.minutes >= MIN_MINUTES]
-    return sorted(fit, key=lambda p: -p.fantasy)
+    return sorted(fit, key=lambda p: -p.expected)
 
 
 def plan(projections: list[Projection]) -> list[Step]:
@@ -47,12 +47,12 @@ def plan(projections: list[Projection]) -> list[Step]:
     for turn in sorted({p.turn for p in fit}, reverse=True):
         group = [p for p in fit if p.turn == turn]
         if steps:
-            best = max(group, key=lambda p: _best_of(p.fantasy, spread(p), later))
-            value = _best_of(best.fantasy, spread(best), later)
+            best = max(group, key=lambda p: _best_of(p.expected, spread(p), later))
+            value = _best_of(best.expected, spread(best), later)
         else:
             best = group[0]
-            value = best.fantasy
-        steps.append(Step(best.player, turn, best.fantasy, later, value))
+            value = best.expected
+        steps.append(Step(best.player, turn, best.expected, later, value))
         later = value
     return steps[::-1]
 

@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block title %}Lineup{% endblock %}
-{% macro who(p) %}{% set e = s.entries[p] %}<b>{{ names[p] }}</b> <small class="dim">{{ e.pos }}, T{{ e.turn }}, {% if e.points is not none %}scored {{ "%.1f"|format(e.points) }}{% else %}~{{ "%.0f"|format(e.mean) }} expected{% endif %}</small>{% endmacro %}
+{% macro who(p) %}{% set e = s.entries[p] %}<b>{{ names[p]|person }}</b> <small class="dim">{{ e.pos }}, T{{ e.turn }}, {% if e.points is not none %}scored {{ "%.1f"|format(e.points) }}{% else %}{{ "%.0f"|format(e.mean) }} expected{% endif %}</small>{% endmacro %}
 {% macro role(l, p) %}{{ "start" if p in l.field else "sixth" if p == l.sixth else "bench" }}{% endmacro %}
 {% block body %}<h1>Lineup{% if s %}, round {{ s.round }}{% endif %}</h1>
 {% if not s %}<p class="msg">Enter a full squad on the <a href="/team">My team</a> page to get lineup advice.</p>{% else %}
@@ -18,7 +18,7 @@
 <p class="dim">Each limit assumes the others play as expected. The same replacement can come on only once, so the final advice looks at everyone together.</p>{% endif %}
 <h2>{{ "Lineup before T%d"|format(s.turn) if s.change else "Current lineup" }}</h2>
 <form method="post" action="/lineup"><div class="scroll"><table><tr><th>Player<th>Position<th>Turn<th class="r">Points<th>Role<th>Captain</tr>
-{% for p, e in s.entries.items()|sort(attribute="1.value", reverse=true) %}{% set r = role(shown, p) %}<tr><td>{{ names[p] }}<td>{{ e.pos }}<td>T{{ e.turn }}<td class="r">{% if e.points is not none %}<b>{{ "%.1f"|format(e.points) }}</b>{% else %}~{{ "%.0f"|format(e.mean) }}{% endif %}<td><input type="hidden" name="player" value="{{ p }}"><select name="role" aria-label="Role, {{ names[p] }}">{% for k, v in (("start", "Starting five"), ("sixth", "Sixth man"), ("bench", "Bench")) %}<option value="{{ k }}" {{ "selected" if k == r }}>{{ v }}</option>{% endfor %}</select><td><input type="radio" name="captain" value="{{ p }}" aria-label="Captain, {{ names[p] }}" {{ "checked" if p == shown.captain }}></tr>{% endfor %}</table></div>
+{% for p, e in s.entries.items()|sort(attribute="1.value", reverse=true) %}{% set r = role(shown, p) %}<tr><td>{{ names[p]|person }}<td>{{ e.pos }}<td><span class="turn t{{ e.turn }}">T{{ e.turn }}</span><td class="r">{% if e.points is not none %}<b>{{ "%.1f"|format(e.points) }}</b>{% else %}<span class="dim">{{ "%.0f"|format(e.mean) }}</span>{% endif %}<td><input type="hidden" name="player" value="{{ p }}"><select name="role" aria-label="Role, {{ names[p]|person }}">{% for k, v in (("start", "Starting five"), ("sixth", "Sixth man"), ("bench", "Bench")) %}<option value="{{ k }}" {{ "selected" if k == r }}>{{ v }}</option>{% endfor %}</select><td><input type="radio" name="captain" value="{{ p }}" aria-label="Captain, {{ names[p]|person }}" {{ "checked" if p == shown.captain }}></tr>{% endfor %}</table></div>
 <p><button>Save as my real lineup</button></p></form>
-<p class="dim">Points marked with ~ are projections; the captain's points are shown before doubling.</p>
+<p class="dim">Points in bold are already scored, the others are projections. The captain's points are shown before doubling.</p>
 {% endif %}{% endblock %}

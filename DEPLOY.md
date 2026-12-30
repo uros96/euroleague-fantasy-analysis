@@ -82,3 +82,24 @@ Open `https://ELF_HOST` and log in.
   `ELF_DB=copies/backup/elf-DATE.db .venv/bin/elf review`.
 - **Errors:** `sudo docker compose logs app --tail 50`.
 - **Changing the password:** edit `.env`, then `sudo docker compose up -d`. This logs out every device.
+
+# Phone access without a public server
+
+The app keeps running on your own computer and the phone reaches it through a private Tailscale
+network. Nothing is open to the internet, and both devices use the same database. The computer must
+stay switched on, awake and online. Check first that you may install it on that computer.
+
+1. Install Tailscale on the computer and the phone and sign in to the same account on both.
+2. On the computer run `tailscale status --json | grep DNSName` to see its full name, and add to `.env`
+   (the name without the last dot, the password with at least 12 characters):
+
+   ```bash
+   ELF_HOST=computer.tailnet-name.ts.net
+   ELF_PASSWORD=...
+   ```
+
+3. Start `.venv/bin/elf serve`, then `sudo tailscale serve --bg http://127.0.0.1:8000`.
+4. On the phone, with Wi-Fi off, open `https://ELF_HOST` and log in. Try saving something as well.
+
+Do not use `tailscale funnel`, which makes the address public. Do not copy the database between
+devices or keep it in a synced folder: one running app with one database is what keeps it shared.

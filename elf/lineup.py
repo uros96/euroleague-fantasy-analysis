@@ -13,7 +13,7 @@ from itertools import combinations
 
 from . import captain
 from .model import POSITIONS, Projection
-from .squad import DOUBT_CHANCE, FORMATIONS, SLOTS
+from .squad import FORMATIONS, SLOTS
 
 SAMPLES = 120
 MIN_GAIN = 0.3  # smaller expected gains are not worth a change
@@ -72,8 +72,7 @@ def entry(code: str, pos: str, turn: int, proj: Projection | None,
     """Build an entry; a player without a projection is not expected to play."""
     if proj is None:
         return Entry(code, pos, turn, 0.0, 0.1, points)
-    chance = DOUBT_CHANCE if proj.status == "doubt" else 1.0
-    return Entry(code, pos, turn, proj.fantasy * chance, captain.spread(proj), points, proj)
+    return Entry(code, pos, turn, proj.expected, captain.spread(proj), points, proj)
 
 
 def problem(positions: dict[str, str], lineup: Lineup) -> str:
@@ -96,7 +95,7 @@ def score(lineup: Lineup, players: list[str], points: dict[str, float]) -> float
 
 
 @lru_cache(maxsize=64)
-def _options(
+def all_lineups(
     entries: tuple[Entry, ...], on_field: frozenset[str], sixth: str
 ) -> list[tuple[frozenset[str], str]]:
     """All lineups still reachable: whoever has played can only stay or go to the bench."""
@@ -128,7 +127,7 @@ def _scores(
     The key is what is fixed once the turn is over: who of those who have played is on the floor.
     Results of the turn are sampled, and the best lineup reachable afterwards is taken each time.
     """
-    options = _options(entries, on_field, sixth)
+    options = all_lineups(entries, on_field, sixth)
     current = {e.code for e in entries if e.points is None and e.turn == turn}
     fixed = _fixed(entries, turn)
     keyed = [(five, s, _key(five, s, fixed)) for five, s in options]
